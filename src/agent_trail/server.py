@@ -608,7 +608,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 workdir = LocalServer._one(query, "workdir")
                 if not workdir or len(workdir) > 1000:
                     raise ValueError("invalid workdir")
-                self._json(200, {"sessions": self.store.list_workdir_sessions(workdir)})
+                self._json(200, {"sessions": self.app.store.list_workdir_sessions(workdir)})
             elif path == "/api/quota":
                 from .quota import snapshot as _quota_snapshot
 
