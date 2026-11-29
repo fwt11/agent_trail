@@ -696,6 +696,7 @@ def run_gtk(icon_path: Path, show: bool = False) -> int:
             running = core.state == "running"
             service_live = core.process is not None
             items = [
+                MenuSpec(tr("menu.quit"), action=self.quit),
                 MenuSpec(status, enabled=False),
                 MenuSpec(tr("menu.open"), enabled=running, action=self.open_console),
                 MenuSpec(tr("menu.refresh"), enabled=running, action=self.refresh_now),
@@ -863,6 +864,7 @@ def run_web(icon_path: Path, show: bool = False) -> int:
                 icon_image,
                 tr("app.title"),
                 pystray.Menu(
+                    pystray.MenuItem(tr("menu.quit"), self.quit),
                     pystray.MenuItem(self._status_text, None, enabled=False),
                     pystray.MenuItem(tr("menu.open"), self.open_console,
                                      enabled=lambda *a: self.core.state == "running"),
@@ -897,7 +899,6 @@ def run_web(icon_path: Path, show: bool = False) -> int:
                         enabled=lambda *a: not self.updates.checking,
                     ),
                     pystray.Menu.SEPARATOR,
-                    pystray.MenuItem(tr("menu.quit"), self.quit),
                 ),
             )
             threading.Thread(target=self._update_check_loop, daemon=True).start()
