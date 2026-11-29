@@ -169,7 +169,7 @@ class ChatManager:
                 "source": source,
                 "executable": backend.executable,
                 "available": backend.resolve_executable() is not None,
-                "acp": backend.acp_command is not None,
+                "acp": backend.acp_command is not None or backend.acp_command_builder is not None,
             }
             for source, backend in CHAT_BACKENDS.items()
         ]

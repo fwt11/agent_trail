@@ -729,6 +729,25 @@ jobs:
               assert has_def, f"{_fn} called but never defined ({uses} refs)"
           print("app.js reference integrity OK")
 
+          # 14) zcode ACP 通道：ZCODE_BIN 发现 + npx 命令构建（离线）
+          from agent_trail.adapters.chat_parsers import CHAT_BACKENDS as _CB2, _zcode_cjs_candidates, _zcode_bin_env
+          _zc = _CB2["zcode"]
+          assert _zc.executable == "zcode"
+          _bin = _zcode_bin_env()
+          if _bin is not None:
+              assert Path(_bin["ZCODE_BIN"]).is_file()
+              _cmd = _zc.resolve_acp_command()
+              assert _cmd is not None and _cmd[-1] == "zcode-acp-server", _cmd
+              assert _zc.env_extra == _bin
+          # ZCODE_BIN 显式覆盖优先
+          with tempfile.TemporaryDirectory() as _tmp2:
+              os.environ["ZCODE_BIN"] = str(Path(_tmp2) / "zcode.cjs")
+              (Path(_tmp2) / "zcode.cjs").write_text("// stub\n", encoding="utf-8")
+              _env2 = _zcode_bin_env()
+              assert _env2["ZCODE_BIN"] == str(Path(_tmp2) / "zcode.cjs")
+          del os.environ["ZCODE_BIN"]
+          print("zcode acp discovery OK")
+
           print("workbench unit checks OK on", sys.platform)
           PY
       - name: Smoke test in a fresh venv

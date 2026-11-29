@@ -39,7 +39,7 @@
 | Agent | 时间线 | 正文查看 | 应用内对话 | 回到原会话 | 说明 |
 | --- | :-: | :-: | :-: | :-: | --- |
 | Kimi Code | ✅ | ✅ | ✅ | ✅ | **ACP 主通道**（`kimi acp`，真机全能力实证：流式/思考流/工具步骤/模型与思考强度与模式切换/多轮上下文/会话恢复）；恢复 `kimi --session <id>` |
-| ZCode | ✅ | ✅ | ➖ | ➖ | 正文读 CLI 库 message/part 表（真机确认）；内嵌的是 ACP 客户端 SDK，未发现服务端入口；深链未验证 |
+| ZCode | ✅ | ✅ | ✅ | ➖ | **ACP 主通道**（社区适配器 `zcode-acp-server` 驱动官方无头 `zcode app-server --stdio`，自动定位桌面 App 内置 zcode.cjs；真机验证：流式/会话恢复/审批继承官方 harness）；正文读 CLI 库 message/part 表 |
 | MiniMax Code | ✅ | ✅ | ✅ | ✅ | **ACP 主通道**（`mcode acp`，官方文档确认 + 客户端链路已验证；本机未装 CLI，真机待验）；正文读 `local_runtime_message_rows`；恢复 `mcode --session <id>` |
 | CodeBuddy | ✅ | ✅ | ✅ | ✅ | **ACP 主通道**（`codebuddy --acp`，官方 ACP registry 确认，已在 Zed 实测可用；本机未装 CLI，真机待验）；正文读项目 JSONL；`ai-title` 作原生标题；恢复 `codebuddy --resume <id>` |
 | OpenCode | ✅ | ✅ | ✅ | ✅ | **ACP 主通道**（`opencode acp`，v2.4.2 原生支持）；恢复 `opencode --session <id>`，真机验证 |
@@ -150,7 +150,7 @@ claude / codex / opencode ─▶ ChatManager（argv 白名单）─▶ 子进程
 
 ## 已知限制
 
-- 应用内对话走 ACP 通道：Kimi Code（真机验证）与 MiniMax Code（官方文档确认）原生支持；Claude Code / Codex 经 npm 适配器接入（Phase 2，需 Node）；CodeBuddy 官方称兼容 ACP 但入口未验证；ZCode 未发现 ACP 服务端入口
+- 应用内对话走 ACP 通道：Kimi Code（真机验证）与 MiniMax Code（官方文档确认）原生支持；ZCode 经社区适配器 zcode-acp-server（真机验证，ZCODE_BIN 自动发现）；Claude Code / Codex 经 npm 适配器接入（需 Node）；CodeBuddy 官方称兼容 ACP 但入口未验证
 - 对话/恢复对 CLI 的探测会自动补全常见安装目录（`~/.kimi-code/bin`、`~/.local/bin`、`~/.opencode/bin` 等）——从桌面图标启动（PATH 不含 shell 配置）也能找到 Agent
 - 交互审批（允许/拒绝卡片）按 ACP `session/request_permission` 协议实现并经合成链路验证；实测 kimi 当前在 default 模式不发起权限请求，触发待上游支持
 - 正文查看支持 Kimi Code、ZCode、MiniMax Code、CodeBuddy、OpenCode、Codex、Claude Code、Pi；DeepSeek Harness 的正文是 zstd 压缩格式，零依赖原则下不解析
