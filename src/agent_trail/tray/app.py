@@ -129,6 +129,19 @@ def tr(key: str, **params) -> str:
 
 
 LOCK_PATH = Path.home() / ".agent-trail" / "tray.lock"
+# 单实例"再显示一次"请求文件：desktop 图标第二次点击时，新进程发现
+# 托盘已在运行，写此文件后退出；运行中的托盘轮询到即打开控制台窗口。
+SHOW_REQUEST_PATH = Path.home() / ".agent-trail" / "tray.show"
+
+
+def request_show_in_running_instance() -> bool:
+    """托盘已在运行时写入显示请求；返回是否写入成功。"""
+    try:
+        SHOW_REQUEST_PATH.parent.mkdir(parents=True, exist_ok=True)
+        SHOW_REQUEST_PATH.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        return True
+    except OSError:
+        return False
 LOG_PATH = Path.home() / ".agent-trail" / "tray.log"
 AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "agent-trail-tray.desktop"
 APP_MENU_PATH = Path.home() / ".local" / "share" / "applications" / "agent-trail-tray.desktop"
@@ -836,6 +849,18 @@ def run_web(icon_path: Path, show: bool = False) -> int:
                 ),
             )
             threading.Thread(target=self._update_check_loop, daemon=True).start()
+            threading.Thread(target=self._show_request_loop, daemon=True).start()
+
+        def _show_request_loop(self) -> None:
+            """desktop 图标第二次点击 → tray.show 文件 → 打开控制台窗口。"""
+            while True:
+                time.sleep(2.0)
+                try:
+                    if SHOW_REQUEST_PATH.is_file():
+                        SHOW_REQUEST_PATH.unlink()
+                        self.open_console()
+                except OSError:
+                    pass
 
         def _update_check_loop(self) -> None:
             time.sleep(20.0)
@@ -1073,6 +1098,10 @@ def main(argv: list[str] | None = None) -> int:
     # 锁在前台获取：重复启动时提示直接出现在用户终端；fd 由守护进程继承
     guard = SingleInstance()
     if not guard.acquire():
+        # 托盘已在运行：desktop 图标带 --show 点击时把"打开窗口"转发给
+        # 运行中的实例（写请求文件），而不是无声退出。
+        if args.show and request_show_in_running_instance():
+            return 0
         print(tr("error.already_running"), flush=True)
         return 0
     if not args.foreground and not _daemonize(LOG_PATH):
