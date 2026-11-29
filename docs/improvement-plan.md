@@ -83,7 +83,7 @@ Orbital 的 `RECAP_CAP_BYTES`（60KB）+ `handoff_budget_bytes`（按接收线�
 - Agent 胶囊/选择器显示剩余量（油表规则：显示 LEFT 而非 used；无快照显示"未知"，绝不显示"正常"）
 - 交接/新建对话框：`prefer_not_limited` 默认选中未受限 agent
 
-### 3.3 隔离原则（照抄 Orbital）
+### 3.3 隔离原则（同 Orbital 的设计思路，独立实现）
 额度数据不进消息、不进索引、不进交接文档——纯显示与选择。
 
 ---
