@@ -516,6 +516,29 @@ class LocalStore:
                 "UPDATE chat_threads SET session_ref=? WHERE id=?", (session_ref, thread_id)
             )
 
+    def list_workdir_sessions(self, workdir: str, limit: int = 50) -> list[dict]:
+        """某工作目录下各 agent 的历史会话（目录感知/交接提示的数据源）。"""
+        from .models import _normalize_path
+
+        normalized = _normalize_path(workdir)
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT source, session_id, title, updated_at, source_missing "
+                "FROM sessions WHERE workdir_normalized=? "
+                "ORDER BY updated_at DESC LIMIT ?",
+                (normalized, limit),
+            ).fetchall()
+            return [
+                {
+                    "source": row[0],
+                    "session_id": row[1],
+                    "title": row[2],
+                    "updated_at": row[3],
+                    "source_missing": bool(row[4]),
+                }
+                for row in rows
+            ]
+
     def list_recent_workdirs(self, limit: int = 8) -> list[dict]:
         """时间线里最近活动过的项目目录（文件夹选择器的快捷入口）。"""
         with self._lock:

@@ -132,6 +132,69 @@ def initialize_memory(workdir: str | Path, source_label: str, brief: str) -> lis
     return created
 
 
+# 各 agent 原生记忆文件的注入段标记：受管理内容包在 BEGIN/END 之间，
+# 更新时只替换标记内的段——绝不碰 agent/用户写的原生内容。
+BRIDGE_BEGIN = "<!-- session-trail:project-memory begin -->"
+BRIDGE_END = "<!-- session-trail:project-memory end -->"
+
+# 各 agent 读的项目记忆文件（按优先级；都在项目根，存在即注入）
+NATIVE_MEMORY_FILES = ("AGENTS.md", "CLAUDE.md", "KIMI.md")
+
+
+def _bridge_block() -> str:
+    """受管理的引用段：指向三件套，agent 每次会话自动读到。"""
+    return (
+        f"{BRIDGE_BEGIN}\n"
+        "## 项目记忆（session-trail 维护）\n\n"
+        "以下文件是本项目的权威记忆，任务开始时请先阅读，状态变化时同步更新：\n\n"
+        f"- 项目状态：`agent-trail/{PROJECT_FILE}`\n"
+        f"- 已有决定：`agent-trail/{DECISIONS_FILE}`\n"
+        f"- 任务清单：`agent-trail/{TASKS_FILE}`\n"
+        f"{BRIDGE_END}\n"
+    )
+
+
+def sync_native_memory(workdir: str | Path) -> dict:
+    """把三件套引用段注入/更新各 agent 原生记忆文件。
+
+    - 文件不存在：创建（含引用段）
+    - 存在但无标记段：在末尾追加（原生内容不动）
+    - 已有标记段：原位替换（更新路径/说明）
+    返回 {file: action}。
+    """
+    base = Path(workdir).expanduser()
+    if not base.is_dir():
+        return {}
+    block = _bridge_block()
+    actions: dict[str, str] = {}
+    for name in NATIVE_MEMORY_FILES:
+        path = base / name
+        try:
+            if not path.exists():
+                path.write_text(
+                    f"# {name}\n\n{block}\n", encoding="utf-8"
+                )
+                actions[name] = "created"
+                continue
+            content = path.read_text(encoding="utf-8", errors="replace")
+            begin = content.find(BRIDGE_BEGIN)
+            end = content.find(BRIDGE_END)
+            if begin >= 0 and end > begin:
+                # 原位替换标记段
+                content = (
+                    content[:begin] + block + content[end + len(BRIDGE_END):]
+                )
+                action = "updated"
+            else:
+                content = content.rstrip("\n") + "\n\n" + block + "\n"
+                action = "appended"
+            path.write_text(content, encoding="utf-8")
+            actions[name] = action
+        except OSError as error:
+            actions[name] = f"error: {error}"
+    return actions
+
+
 def append_task_notes(workdir: str | Path, notes: list[str], source_label: str) -> bool:
     """交接收束时把待办增量追加进 TASKS.md（存在才写，不初始化）。"""
     if not notes:

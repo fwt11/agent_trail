@@ -1022,3 +1022,28 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   font-family: var(--font-mono);
   font-size: 10px;
 }
+
+/* ---- 目录感知提示 ---- */
+.workdir-history {
+  width: min(760px, 92%);
+  margin: 8px auto 0;
+  padding: 8px 12px;
+  border: 1px dashed #d8b26a;
+  border-radius: 6px;
+  background: rgba(247, 238, 217, .6);
+}
+.workdir-history-title { display: block; margin-bottom: 6px; color: #705626; font-size: 12px; }
+.workdir-history-sources { display: flex; flex-wrap: wrap; gap: 6px; }
+.workdir-history-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--white);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+.workdir-history-chip:hover { border-color: var(--forest); background: var(--white); }

@@ -1179,6 +1179,70 @@ function quotaBadge(agent) {
   return tag;
 }
 
+// ---- 目录感知：工作目录里有其他 agent 的历史会话时提示交接 ----
+
+async function checkWorkdirHistory() {
+  const panel = document.getElementById("workdir-history");
+  if (!panel) return;
+  const workdir = document.getElementById("chat-workdir").value.trim();
+  if (!workdir || chatState.activeThreadId) { panel.hidden = true; return; }
+  let result;
+  try {
+    result = await api(`/api/workdir/sessions?workdir=${encodeURIComponent(workdir)}`);
+  } catch (error) {
+    panel.hidden = true;
+    return;
+  }
+  // 只提示其他 agent 的（本 agent 的会话线程列表里已可见）
+  const others = (result.sessions || []).filter((s) => s.source !== chatState.selectedAgent);
+  panel.replaceChildren();
+  if (!others.length) { panel.hidden = true; return; }
+  const bySource = new Map();
+  for (const s of others) {
+    if (!bySource.has(s.source)) bySource.set(s.source, []);
+    bySource.get(s.source).push(s);
+  }
+  panel.append(element("span", "workdir-history-title", t("workdir.history_detected")));
+  const sources = element("div", "workdir-history-sources");
+  for (const [source, sessions] of bySource) {
+    const chip = element("button", "workdir-history-chip");
+    chip.type = "button";
+    chip.append(
+      makeToolMark(source),
+      element("span", "", `${sourceLabel(source)} · ${sessions.length}`),
+    );
+    chip.addEventListener("click", () => {
+      // 一键交接：最新会话交给当前选中的 agent
+      const latest = sessions[0];
+      const target = chatState.selectedAgent;
+      if (!target) { showToast(t("chat.no_agent")); return; }
+      createHandoffFromWorkdir(`${latest.source}:${latest.session_id}`, target, workdir, latest.title);
+    });
+    sources.append(chip);
+  }
+  panel.append(sources);
+  panel.hidden = false;
+}
+
+async function createHandoffFromWorkdir(sourceSession, targetSource, workdir, title) {
+  try {
+    const result = await api("/api/chat/handoff", {
+      method: "POST",
+      body: JSON.stringify({
+        source_session: sourceSession,
+        target_source: targetSource,
+        workdir,
+      }),
+    });
+    showToast(t("handoff.created"));
+    if (document.getElementById("view-chat").hidden) switchView("chat");
+    await loadChatThreads();
+    await selectThread(result.thread.id);
+  } catch (error) {
+    showToast(error.payload?.message ? tb(error.payload.message) : t("handoff.failed"));
+  }
+}
+
 function updateComposerPlaceholder() {
   const input = document.getElementById("chat-input");
   const thread = chatState.activeThread;
@@ -1775,6 +1839,10 @@ function bindControls() {
     document.getElementById("workdir-row").hidden = !chatState.workdirExpanded;
     if (!chatState.workdirExpanded) document.getElementById("chat-workdir").value = "";
     else document.getElementById("chat-workdir").focus();
+    checkWorkdirHistory().catch(() => {});
+  });
+  document.getElementById("chat-workdir").addEventListener("change", () => {
+    checkWorkdirHistory().catch(() => {});
   });
   for (const button of document.querySelectorAll(".suggestion")) {
     button.textContent = t(button.dataset.promptKey);

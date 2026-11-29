@@ -603,6 +603,12 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._json(200, self.app._chat_approvals(parse_qs(urlsplit(self.path).query)))
             elif path == "/api/fs/list":
                 self._json(200, self.app._fs_list(parse_qs(urlsplit(self.path).query)))
+            elif path == "/api/workdir/sessions":
+                query = parse_qs(urlsplit(self.path).query)
+                workdir = LocalServer._one(query, "workdir")
+                if not workdir or len(workdir) > 1000:
+                    raise ValueError("invalid workdir")
+                self._json(200, {"sessions": self.store.list_workdir_sessions(workdir)})
             elif path == "/api/quota":
                 from .quota import snapshot as _quota_snapshot
 

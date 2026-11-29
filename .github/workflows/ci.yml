@@ -574,6 +574,9 @@ jobs:
               cx_session = fake_session("codex", "cx1", str(rollout))
               result2 = build_handoff(store, [CodexAdapter(Path.home())], cx_session, "minimax-code")
               assert "一半的工作记录" in result2.transcript, result2.transcript[:300]
+              # 目录感知盘点（store 存活期内）
+              _wd_sessions = store.list_workdir_sessions(str(Path(tmp)))
+              assert isinstance(_wd_sessions, list)
               # handoff 端点 → 派生线程 + 种子附件
               if os.name == "posix":
                   bin_dir = Path(tmp) / "bin2"; bin_dir.mkdir()
@@ -661,6 +664,23 @@ jobs:
           assert _no_mem()
           del os.environ["AGENT_TRAIL_NO_MEMORY"]
           assert not _no_mem()
+
+          # 10.3) 目录感知盘点 + 记忆桥（原生内容保留/幂等注入）
+          from agent_trail.project_memory import sync_native_memory as _sync, read_memory as _rmem
+          _wd2 = Path(tmp) / "proj2"; _wd2.mkdir(exist_ok=True)
+          (_wd2 / "AGENTS.md").write_text("# 原生约定\n\n用户原始内容。", encoding="utf-8")
+          _actions = _sync(_wd2)
+          assert _actions["AGENTS.md"] == "appended" and "CLAUDE.md" in _actions
+          _content = (_wd2 / "AGENTS.md").read_text(encoding="utf-8")
+          assert "用户原始内容" in _content and _content.count("session-trail:project-memory begin") == 1
+          _sync(_wd2)  # 二次同步幂等
+          assert ((_wd2 / "AGENTS.md").read_text(encoding="utf-8").count("session-trail:project-memory begin") == 1)
+          # 三件套旧目录兼容读取（独立目录避开 10.2 已建的新三件套）
+          _legacy_wd = Path(tmp) / "legacy_wd"; _legacy_wd.mkdir()
+          (_legacy_wd / "agent-trail").mkdir()
+          (_legacy_wd / "agent-trail" / "PROJECT.md").write_text("# 旧记忆", encoding="utf-8")
+          assert "旧记忆" in _rmem(_legacy_wd).project
+          print("workdir awareness + memory bridge OK")
 
           print("handoff checks OK")
 

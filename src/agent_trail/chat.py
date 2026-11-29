@@ -361,10 +361,17 @@ class ChatManager:
         memory_created: list[str] = []
         if self.memory_enabled and session is not None:
             try:
-                from .project_memory import append_task_notes, initialize_memory
+                from .project_memory import (
+                    append_task_notes,
+                    initialize_memory,
+                    sync_native_memory,
+                )
 
                 created_paths = initialize_memory(directory, f"{session.source} {session.session_id[:12]}", result.brief)
                 memory_created = [p.name for p in created_paths]
+                # 记忆桥：三件套引用段注入各 agent 原生记忆文件（AGENTS.md 等），
+                # 接管 agent 每次会话自动读到——跨 agent 记忆连续性的关键一环。
+                sync_native_memory(directory)
                 todos = result.stats.get("todos", 0)
                 if todos:
                     append_task_notes(
