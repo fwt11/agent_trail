@@ -233,12 +233,19 @@ class ChatManager:
         workdir: str | None,
         title: str | None,
         config: dict[str, str] | None = None,
+        respect_quota: bool = False,
     ) -> ChatThread:
+        from .quota import prefer_not_limited
+
         backend = CHAT_BACKENDS.get(source)
         if backend is None:
             raise ChatError("chat unsupported for source")
         if backend.resolve_executable() is None:
             raise ChatError("executable not found")
+        if respect_quota and self.data_dir:
+            fallback = prefer_not_limited([source], self.data_dir)
+            if fallback is None:
+                raise ChatError(f"{source} is currently rate-limited")
         directory = Path(workdir).expanduser() if workdir else Path.home()
         if not directory.is_dir():
             raise ChatError("workdir does not exist")
