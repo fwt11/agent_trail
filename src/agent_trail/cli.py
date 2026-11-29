@@ -26,9 +26,12 @@ def _env_flag(name: str) -> bool:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="agent-trail")
+    from .project_memory import migrate_legacy_storage
+
+    migrate_legacy_storage()  # 命令更名配套：一次性搬 ~/.agent-trail → ~/.session-trail
+    parser = argparse.ArgumentParser(prog="session-trail")
     parser.add_argument("--home", type=Path, default=Path.home())
-    parser.add_argument("--data-dir", type=Path, default=Path.home() / ".agent-trail")
+    parser.add_argument("--data-dir", type=Path, default=Path.home() / ".session-trail")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("scan")
     commands.add_parser("list")
@@ -46,12 +49,12 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--no-memory",
         action="store_true",
-        help="disable the agent-trail/ project memory trio (PROJECT/"
+        help="disable the session-trail/ project memory trio (PROJECT/"
         "DECISIONS/TASKS.md); handoffs stop initializing and updating them",
     )
     tray = commands.add_parser("tray", help="system tray app (Linux native; Windows/macOS via [tray] extra)")
     tray.add_argument("--show", action="store_true", help="open the console window at startup")
-    tray.add_argument("--foreground", action="store_true", help="run in the foreground (default: detach with logs in ~/.agent-trail/tray.log)")
+    tray.add_argument("--foreground", action="store_true", help="run in the foreground (default: detach with logs in ~/.session-trail/tray.log)")
     tray.add_argument("--install", action="store_true", help="add an applications-menu entry")
     tray.add_argument("--uninstall", action="store_true", help="remove the menu entry and autostart")
     update = commands.add_parser("update", help="check PyPI and upgrade session-trail in-place")
@@ -73,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--interval must be positive")
     if args.command == "tray":
         if sys.platform != "linux":
-            print("agent-trail tray is Linux-only for now "
+            print("session-trail tray is Linux-only for now "
                   "(Windows/macOS backends are planned).")
             return 1
         # 托盘是独立子进程形态，不需要打开本地索引；当前解释器缺 GI
@@ -214,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
                 target=scanner.run_forever,
                 args=(args.interval,),
                 kwargs={"effective_interval": poll_interval, "after_scan": after_scan},
-                name="agent-trail-scan",
+                name="session-trail-scan",
                 daemon=True,
             )
             scheduler.start()

@@ -243,7 +243,7 @@ class SourceWatcher(BaseWatcher):
         with self._lock:
             self._add_roots_locked()
         self._thread = threading.Thread(
-            target=self._run, name="agent-trail-watch", daemon=True
+            target=self._run, name="session-trail-watch", daemon=True
         )
         self._thread.start()
         return True
@@ -395,7 +395,7 @@ class PollingWatcher(BaseWatcher):
             self.last_error = f"signature scan failed: {type(error).__name__}"
             return False
         self._thread = threading.Thread(
-            target=self._run, name="agent-trail-watch", daemon=True
+            target=self._run, name="session-trail-watch", daemon=True
         )
         self._thread.start()
         return True

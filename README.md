@@ -67,29 +67,29 @@ pip install .
 ## 使用
 
 ```bash
-agent-trail scan      # 扫描一次，输出各来源状态与记录数
-agent-trail list      # 以 JSON Lines 输出全部会话元数据
-agent-trail serve     # 启动本地控制台（默认自动打开浏览器）
-agent-trail tray      # 系统托盘形态（Linux，见下）
-agent-trail update    # 检查并升级到 PyPI 最新版（--check 仅检查）
-agent-trail version   # 打印已安装与最新版本
+session-trail scan      # 扫描一次，输出各来源状态与记录数
+session-trail list      # 以 JSON Lines 输出全部会话元数据
+session-trail serve     # 启动本地控制台（默认自动打开浏览器）
+session-trail tray      # 系统托盘形态（Linux，见下）
+session-trail update    # 检查并升级到 PyPI 最新版（--check 仅检查）
+session-trail version   # 打印已安装与最新版本
 ```
 
 `serve` 常用选项：
 
 ```bash
-agent-trail serve --port 8731        # 固定端口（默认随机）
-agent-trail serve --no-browser       # 不自动打开浏览器
-agent-trail serve --no-watch         # 禁用 inotify，只用定时轮询
-agent-trail serve --interval 30      # 轮询间隔（watch 健康时自动降为 5 分钟安全网）
-agent-trail serve --no-content-index # 关闭正文索引（隐私优先模式：全文搜索与消息查看停用，对话仍可用）
+session-trail serve --port 8731        # 固定端口（默认随机）
+session-trail serve --no-browser       # 不自动打开浏览器
+session-trail serve --no-watch         # 禁用 inotify，只用定时轮询
+session-trail serve --interval 30      # 轮询间隔（watch 健康时自动降为 5 分钟安全网）
+session-trail serve --no-content-index # 关闭正文索引（隐私优先模式：全文搜索与消息查看停用，对话仍可用）
 ```
 
 启动后控制台 URL 带一次性高熵访问令牌（如 `http://127.0.0.1:8731/?key=…`）；令牌保存在浏览器 sessionStorage，后续请求通过请求头携带，所有 API 都会校验。手动刷新按钮立即触发一次扫描。
 
 ### 工作台：正文 / 搜索 / 对话
 
-- **正文与搜索**：扫描后后台增量索引支持查看的来源；顶栏搜索框全文检索正文，点击命中直接打开会话并定位正文。索引只写本机 `~/.agent-trail/index.sqlite`，每会话封顶 2000 条消息、单条 20KB。
+- **正文与搜索**：扫描后后台增量索引支持查看的来源；顶栏搜索框全文检索正文，点击命中直接打开会话并定位正文。索引只写本机 `~/.session-trail/index.sqlite`，每会话封顶 2000 条消息、单条 20KB。
 - **对话**：切换到「对话」视图 → 选 Agent 与工作目录 → 新建对话。线程自动以首条消息命名，Agent 回复流式渲染（Markdown 代码块等），回合结束自动保存历史；对支持续聊的 CLI（claude/codex/opencode）自动记住会话引用，同一线程可继续追问。「停止」按钮会终止整个进程组（Agent 派生的子工具进程一并停止）。
 - 对话不依赖任何服务器：所有流量走本机回环 + 令牌，Agent 子进程在你指定的工作目录里运行。
 
@@ -98,12 +98,12 @@ agent-trail serve --no-content-index # 关闭正文索引（隐私优先模式�
 `serve` 之外还有系统托盘形态，已整合为子命令：内嵌窗口展示控制台，托盘菜单提供打开控制台、立即刷新、启动/停止服务、开机自启和退出。
 
 ```bash
-agent-trail tray             # 启动托盘（自动拉起 agent-trail serve）
-agent-trail tray --show      # 启动同时打开控制台窗口
-agent-trail tray --install   # 手动写入应用菜单入口；--uninstall 反向清理
+session-trail tray             # 启动托盘（自动拉起 session-trail serve）
+session-trail tray --show      # 启动同时打开控制台窗口
+session-trail tray --install   # 手动写入应用菜单入口；--uninstall 反向清理
 ```
 
-pip 安装后首次运行 `agent-trail tray` 会自动把"Agent 足迹"注册进系统应用菜单（应用启动器可直接搜索到）。Deepin 的自启动加载器会劫持指向 Python 脚本的 Exec 强制用系统解释器执行，故自启条目以 `/bin/sh -c exec` 包装规避"Agent 足迹"注册进系统应用菜单（应用启动器可直接搜索到），之后升级换路径也会自动刷新；无桌面会话（SSH/服务器）不写入。
+pip 安装后首次运行 `session-trail tray` 会自动把"Agent 足迹"注册进系统应用菜单（应用启动器可直接搜索到）。Deepin 的自启动加载器会劫持指向 Python 脚本的 Exec 强制用系统解释器执行，故自启条目以 `/bin/sh -c exec` 包装规避"Agent 足迹"注册进系统应用菜单（应用启动器可直接搜索到），之后升级换路径也会自动刷新；无桌面会话（SSH/服务器）不写入。
 
 托盘分两个后端：
 
@@ -112,12 +112,12 @@ pip 安装后首次运行 `agent-trail tray` 会自动把"Agent 足迹"注册进
 
 ```bash
 pip install "session-trail[tray]"
-agent-trail tray          # 自动后台运行（Windows 经 pythonw 脱离终端）
+session-trail tray          # 自动后台运行（Windows 经 pythonw 脱离终端）
 ```
 
 Windows 自启动写注册表 HKCU Run 键；后台运行经 pythonw 脱离终端。注意 Windows 上 CodeBuddy（CN 桌面版）的会话存储格式不同，暂不支持该来源。
 
-`agent-trail tray` 默认脱离终端后台运行：命令立即返回，日志追加在 `~/.agent-trail/tray.log`，关闭终端不影响托盘；`--foreground` 可前台运行调试。托盘以子进程方式管理 `agent-trail serve`——**启动托盘即自动拉起服务**（菜单里可停止/启动，异常退出自动重启）。窗口直接关闭只是隐藏，退出走托盘菜单，或 `kill $(cat ~/.agent-trail/tray.lock)`；flock 单实例锁防止重复启动（重复执行会提示"已在运行"）。
+`session-trail tray` 默认脱离终端后台运行：命令立即返回，日志追加在 `~/.session-trail/tray.log`，关闭终端不影响托盘；`--foreground` 可前台运行调试。托盘以子进程方式管理 `session-trail serve`——**启动托盘即自动拉起服务**（菜单里可停止/启动，异常退出自动重启）。窗口直接关闭只是隐藏，退出走托盘菜单，或 `kill $(cat ~/.session-trail/tray.lock)`；flock 单实例锁防止重复启动（重复执行会提示"已在运行"）。
 
 托盘图标走原生 StatusNotifierItem/DBusMenu 协议（`agent_trail/tray/sni.py`，Gio 实现——libayatana 在 Deepin 23 的托盘守护上不工作，详见源码注释）。内嵌 WebView 默认使用软件合成（`WEBKIT_DISABLE_DMABUF_RENDERER` / `WEBKIT_DISABLE_COMPOSITING_MODE`，可用同名环境变量覆盖），避免在无 DRM 权限的会话里出现空白窗口。`serve` 的所有命令行形态保持不变，无托盘环境（SSH/无桌面）不受影响。
 

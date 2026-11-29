@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Agent 足迹 — 系统托盘壳（Linux / GI）。
 
-以子进程方式管理 `agent-trail serve`，在内嵌 WebKit 窗口中展示控制台，
+以子进程方式管理 `session-trail serve`，在内嵌 WebKit 窗口中展示控制台，
 并在系统托盘（StatusNotifierItem）提供菜单。本文件不 import agent_trail：
 可执行文件经 PATH 或环境变量 AGENT_TRAIL_BIN 解析，因此壳可以运行在带
 GI 绑定的系统 Python 上（python3-gi + gir1.2-ayatanaappindicator3-0.1
-+ gir1.2-webkit2-4.1），而后端继续使用任意装有 agent-trail 的解释器。
++ gir1.2-webkit2-4.1），而后端继续使用任意装有 session-trail 的解释器。
 
 TrailCore 是平台无关的子进程管理器，不依赖 GUI，可单独测试；
 TrayApp 是 GTK 胶水。Windows/macOS 后端（pystray + pywebview）预留为
@@ -67,11 +67,13 @@ STRINGS = {
     "zh-CN": {
         "app.title": "Agent 足迹",
         "app.tooltip": "跨 Agent 的工作足迹时间线",
-        "status.no_agent": "状态：未找到 agent-trail（请安装或设置 AGENT_TRAIL_BIN）",
+        "status.no_agent": "状态：未找到 session-trail（请安装或设置 AGENT_TRAIL_BIN）",
         "status.running": "状态：运行中 · 127.0.0.1:{port}",
         "status.starting": "状态：启动中…",
         "status.crashed": "状态：异常退出（已自动重试 {n} 次）",
         "status.stopped": "状态：已停止",
+        "status.version": "版本 v{v} · {status}",
+        "menu.about": "关于 session-trail",
         "menu.open": "打开控制台",
         "menu.refresh": "立即刷新",
         "menu.stop": "停止服务",
@@ -94,11 +96,13 @@ STRINGS = {
     "en": {
         "app.title": "Agent Trail",
         "app.tooltip": "Cross-agent work timeline",
-        "status.no_agent": "Status: agent-trail not found (install it or set AGENT_TRAIL_BIN)",
+        "status.no_agent": "Status: session-trail not found (install it or set AGENT_TRAIL_BIN)",
         "status.running": "Status: running · 127.0.0.1:{port}",
         "status.starting": "Status: starting…",
         "status.crashed": "Status: exited unexpectedly ({n} automatic retries)",
         "status.stopped": "Status: stopped",
+        "status.version": "v{v} · {status}",
+        "menu.about": "About session-trail",
         "menu.open": "Open console",
         "menu.refresh": "Refresh now",
         "menu.stop": "Stop service",
@@ -128,10 +132,10 @@ def tr(key: str, **params) -> str:
     return text
 
 
-LOCK_PATH = Path.home() / ".agent-trail" / "tray.lock"
+LOCK_PATH = Path.home() / ".session-trail" / "tray.lock"
 # 单实例"再显示一次"请求文件：desktop 图标第二次点击时，新进程发现
 # 托盘已在运行，写此文件后退出；运行中的托盘轮询到即打开控制台窗口。
-SHOW_REQUEST_PATH = Path.home() / ".agent-trail" / "tray.show"
+SHOW_REQUEST_PATH = Path.home() / ".session-trail" / "tray.show"
 
 
 def request_show_in_running_instance() -> bool:
@@ -142,9 +146,9 @@ def request_show_in_running_instance() -> bool:
         return True
     except OSError:
         return False
-LOG_PATH = Path.home() / ".agent-trail" / "tray.log"
-AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "agent-trail-tray.desktop"
-APP_MENU_PATH = Path.home() / ".local" / "share" / "applications" / "agent-trail-tray.desktop"
+LOG_PATH = Path.home() / ".session-trail" / "tray.log"
+AUTOSTART_PATH = Path.home() / ".config" / "autostart" / "session-trail-tray.desktop"
+APP_MENU_PATH = Path.home() / ".local" / "share" / "applications" / "session-trail-tray.desktop"
 
 MODULE_DIR = Path(__file__).resolve().parent
 ICON_PATH = MODULE_DIR / "icon.png"
@@ -168,7 +172,16 @@ def _looks_executable(path: str) -> bool:
 # 关闭）；升级必须用户从菜单显式触发，编排为 停 serve → pip/pipx 升级 →
 # 重启 serve。托盘自身重启后才完全生效（菜单提供重启项）。
 
-_UPDATE_DATA_DIR = Path.home() / ".agent-trail"
+_UPDATE_DATA_DIR = Path.home() / ".session-trail"
+
+
+def _current_version() -> str:
+    try:
+        from .. import update as _update_mod
+
+        return _update_mod.current_version() or "dev"
+    except Exception:
+        return "dev"
 
 
 class UpdateState:
@@ -238,7 +251,7 @@ class UpdateState:
         self.upgrading = False
         self.upgraded = ok
         if not ok:
-            self.failed_hint = "升级失败，详见 ~/.agent-trail/tray.log"
+            self.failed_hint = "升级失败，详见 ~/.session-trail/tray.log"
         if self.core_start is not None:
             self.core_start()
         rebuild()
@@ -466,7 +479,7 @@ def ensure_desktop_entry() -> None:
     """
     if not _desktop_session_present():
         return
-    executable = shutil.which("agent-trail") or sys.argv[0]
+    executable = shutil.which("session-trail") or sys.argv[0]
     if not _looks_executable(executable):
         return
     entry = render_desktop_entry(executable, ICON_PATH, extra_args=("--show",))
@@ -633,16 +646,14 @@ def run_gtk(icon_path: Path, show: bool = False) -> int:
         # 托盘菜单（声明式，状态变化整体重建）--------------------------------
         def update_menu(self) -> None:
             core = self.core
-            if not core.available:
-                status = tr("status.no_agent")
-            elif core.state == "running":
-                status = tr("status.running", port=core.port)
-            elif core.state == "starting":
-                status = tr("status.starting")
-            elif core.state == "crashed":
-                status = tr("status.crashed", n=core.max_restarts)
-            else:
-                status = tr("status.stopped")
+            status_body = (
+                tr("status.no_agent") if not core.available else
+                tr("status.running", port=core.port) if core.state == "running" else
+                tr("status.starting") if core.state == "starting" else
+                tr("status.crashed", n=core.max_restarts) if core.state == "crashed" else
+                tr("status.stopped")
+            )
+            status = tr("status.version", v=_current_version(), status=status_body)
             running = core.state == "running"
             service_live = core.process is not None
             items = [
@@ -667,6 +678,7 @@ def run_gtk(icon_path: Path, show: bool = False) -> int:
                 ))
             if self.updates.failed_hint:
                 items.append(MenuSpec(self.updates.failed_hint, enabled=False))
+            items.append(MenuSpec(tr("menu.about"), enabled=False))
             check_label = (
                 tr("menu.checking")
                 if self.updates.checking
@@ -731,7 +743,7 @@ def run_gtk(icon_path: Path, show: bool = False) -> int:
 
         @staticmethod
         def _agent_trail_bin() -> str:
-            return shutil.which("agent-trail") or sys.argv[0]
+            return shutil.which("session-trail") or sys.argv[0]
 
         def refresh_now(self, *_args) -> None:
             def worker() -> None:
@@ -808,7 +820,7 @@ def run_web(icon_path: Path, show: bool = False) -> int:
             self.updates.core_start = lambda: self.core.start() if self.core.available and self.core.state == "stopped" else None
 
             self.icon = pystray.Icon(
-                "agent-trail",
+                "session-trail",
                 icon_image,
                 tr("app.title"),
                 pystray.Menu(
@@ -823,6 +835,7 @@ def run_web(icon_path: Path, show: bool = False) -> int:
                     pystray.MenuItem(tr("menu.autostart"), self.toggle_autostart,
                                      checked=lambda *a: autostart_enabled()),
                     pystray.Menu.SEPARATOR,
+                    pystray.MenuItem(tr("menu.about"), None, enabled=False),
                     pystray.MenuItem(lambda *a: tr("menu.upgrading") if self.updates.upgrading
                                      else tr("menu.upgrade").format(v=self.updates.latest or ""),
                                      self.run_upgrade,
@@ -885,14 +898,16 @@ def run_web(icon_path: Path, show: bool = False) -> int:
         def _status_text(self, icon, item):
             core = self.core
             if not core.available:
-                return tr("status.no_agent")
-            if core.state == "running":
-                return tr("status.running", port=core.port)
-            if core.state == "starting":
-                return tr("status.starting")
-            if core.state == "crashed":
-                return tr("status.crashed", n=core.max_restarts)
-            return tr("status.stopped")
+                status_body = tr("status.no_agent")
+            elif core.state == "running":
+                status_body = tr("status.running", port=core.port)
+            elif core.state == "starting":
+                status_body = tr("status.starting")
+            elif core.state == "crashed":
+                status_body = tr("status.crashed", n=core.max_restarts)
+            else:
+                status_body = tr("status.stopped")
+            return tr("status.version", v=_current_version(), status=status_body)
 
         def _service_text(self, icon, item):
             return tr("menu.stop") if self.core.process is not None else tr("menu.start")
@@ -952,7 +967,7 @@ def run_web(icon_path: Path, show: bool = False) -> int:
 
         @staticmethod
         def _agent_trail_bin() -> str:
-            return shutil.which("agent-trail") or sys.argv[0]
+            return shutil.which("session-trail") or sys.argv[0]
 
         # -- 核心事件（子线程触发；pywebview 的窗口操作内部自带跨线程代理）------
         def _on_core_event(self, event):
@@ -1046,17 +1061,23 @@ def main(argv: list[str] | None = None) -> int:
     from ..pathenv import augment_process_path
 
     augment_process_path()
+    try:
+        from ..project_memory import migrate_legacy_storage
+
+        migrate_legacy_storage()  # 命令更名配套：一次性搬 ~/.agent-trail
+    except Exception:
+        pass
     # pythonw（无控制台）下 stdout/stderr 是 None，print 会炸——接到日志文件
     if sys.stdout is None:
         sys.stdout = open(LOG_PATH, "a", encoding="utf-8", errors="replace")
     if sys.stderr is None:
         sys.stderr = open(LOG_PATH, "a", encoding="utf-8", errors="replace")
     replay = list(argv) if argv is not None else sys.argv[1:]
-    parser = argparse.ArgumentParser(prog="agent-trail tray", description=f"{tr('app.title')} tray")
+    parser = argparse.ArgumentParser(prog="session-trail tray", description=f"{tr('app.title')} tray")
     parser.add_argument("--install", action="store_true", help="写入应用菜单入口")
     parser.add_argument("--uninstall", action="store_true", help="移除应用菜单入口与开机自启")
     parser.add_argument("--show", action="store_true", help="启动时同时打开控制台窗口")
-    parser.add_argument("--foreground", action="store_true", help="前台运行（默认脱离终端后台运行，日志见 ~/.agent-trail/tray.log）")
+    parser.add_argument("--foreground", action="store_true", help="前台运行（默认脱离终端后台运行，日志见 ~/.session-trail/tray.log）")
     args = parser.parse_args(argv)
 
     if args.uninstall:
@@ -1067,7 +1088,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.install:
         APP_MENU_PATH.parent.mkdir(parents=True, exist_ok=True)
-        executable = shutil.which("agent-trail") or sys.argv[0]
+        executable = shutil.which("session-trail") or sys.argv[0]
         APP_MENU_PATH.write_text(
             render_desktop_entry(executable, ICON_PATH, extra_args=("--show",)),
             encoding="utf-8",

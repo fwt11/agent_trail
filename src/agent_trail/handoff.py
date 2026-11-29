@@ -130,8 +130,8 @@ def _memory_files(workdir: str) -> list[str]:
     if not base.is_dir():
         return []
     found: list[str] = []
-    # agent-trail 三件套优先（这是本工具维护的项目记忆，接管 agent 首读）
-    trail_dir = base / "agent-trail"
+    # session-trail 三件套优先（这是本工具维护的项目记忆，接管 agent 首读）
+    trail_dir = base / "session-trail"
     if trail_dir.is_dir():
         for name in ("PROJECT.md", "DECISIONS.md", "TASKS.md"):
             candidate = trail_dir / name
@@ -328,7 +328,7 @@ def build_handoff(
     brief_lines.append("1. 先读本简报，再按需阅读《会话全量记录》附件获取细节。")
     brief_lines.append("2. 查看工作目录当前状态（git status / 未保存改动），确认上次进度。")
     brief_lines.append("3. 阅读上方清单中的记忆与计划文件，遵循既有约定；其中 "
-                       "`agent-trail/` 目录是本项目受维护的记忆（PROJECT=当前状态、"
+                       "`session-trail/` 目录是本项目受维护的记忆（PROJECT=当前状态、"
                        "DECISIONS=已有决定、TASKS=待办），更新状态时请同步维护它们。")
     brief_lines.append("4. 按待办清单继续推进；完成后更新待办状态。")
 

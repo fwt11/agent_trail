@@ -454,6 +454,11 @@ async function loadStatus() {
     content_enabled: Boolean(status.content_enabled),
     chat_enabled: Boolean(status.chat_enabled),
   };
+  const versionBadge = document.getElementById("brand-version");
+  if (versionBadge && status.version) {
+    versionBadge.textContent = `v${status.version}`;
+    versionBadge.hidden = false;
+  }
   fetchUpdateBadge();
   document.getElementById("last-scan").textContent = status.last_scanned_at
     ? t("status.scanned_at", { time: formatTime(status.last_scanned_at) })

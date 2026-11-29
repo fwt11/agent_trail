@@ -350,7 +350,7 @@ class ChatManager:
         )
         self.store.create_thread(thread)
 
-        uploads = (self.uploads_dir or Path.home() / ".agent-trail" / "chat_uploads") / thread.id
+        uploads = (self.uploads_dir or Path.home() / ".session-trail" / "chat_uploads") / thread.id
         uploads.mkdir(parents=True, exist_ok=True)
         brief_path = uploads / "handoff.md"
         transcript_path = uploads / "transcript.md"
@@ -808,7 +808,7 @@ class _AcpTurn(_TurnBase, threading.Thread):
         acp_command: tuple[str, ...],
         attachments: list[dict] | None = None,
     ) -> None:
-        threading.Thread.__init__(self, name="agent-trail-acp", daemon=True)
+        threading.Thread.__init__(self, name="session-trail-acp", daemon=True)
         _TurnBase.__init__(self)
         self.manager = manager
         self.thread = thread
@@ -875,7 +875,7 @@ class _ChatTask(_TurnBase, threading.Thread):
         executable: str,
         attachments: list[dict] | None = None,
     ) -> None:
-        threading.Thread.__init__(self, name="agent-trail-chat", daemon=True)
+        threading.Thread.__init__(self, name="session-trail-chat", daemon=True)
         _TurnBase.__init__(self)
         self.manager = manager
         self.thread_id = thread.id

@@ -1,4 +1,4 @@
-"""项目记忆三件套：`<workdir>/agent-trail/{PROJECT,DECISIONS,TASKS}.md`。
+"""项目记忆三件套：`<workdir>/session-trail/{PROJECT,DECISIONS,TASKS}.md`。
 
 对标 Orbital 的五类记忆文件（PROJECT_STATE/DECISIONS/LESSONS/queue），
 收敛为三件套：项目状态 / 决定与理由（append-only）/ 待办（含终态语义）。
@@ -20,7 +20,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-MEMORY_DIR = "agent-trail"
+MEMORY_DIR = "session-trail"
+# 0.7 及以前的旧目录名：读取时兼容（有旧无新则读旧），写入只用新目录
+LEGACY_MEMORY_DIR = "agent-trail"
 PROJECT_FILE = "PROJECT.md"
 DECISIONS_FILE = "DECISIONS.md"
 TASKS_FILE = "TASKS.md"
@@ -63,6 +65,7 @@ class ProjectMemory:
 
 def read_memory(workdir: str | Path) -> ProjectMemory:
     base = memory_dir(workdir)
+    legacy = Path(workdir) / LEGACY_MEMORY_DIR
     state = ProjectMemory(workdir=str(workdir))
     for attr, name in (
         ("project", PROJECT_FILE),
@@ -70,6 +73,11 @@ def read_memory(workdir: str | Path) -> ProjectMemory:
         ("tasks", TASKS_FILE),
     ):
         path = base / name
+        if not path.is_file():
+            # 旧目录兼容：有旧无新则读旧
+            legacy_path = legacy / name
+            if legacy_path.is_file():
+                path = legacy_path
         try:
             if path.is_file():
                 setattr(state, attr, path.read_text(encoding="utf-8", errors="replace"))
@@ -138,3 +146,22 @@ def append_task_notes(workdir: str | Path, notes: list[str], source_label: str) 
     except OSError:
         return False
     return True
+
+
+def migrate_legacy_storage() -> bool:
+    """一次性把 ~/.agent-trail 迁移到 ~/.session-trail（命令更名配套）。
+
+    仅当旧目录存在且新目录不存在时执行（幂等）；失败返回 False 不阻断。
+    """
+    home = Path.home()
+    legacy = home / ".agent-trail"
+    target = home / ".session-trail"
+    if not legacy.is_dir() or target.exists():
+        return False
+    try:
+        import shutil
+
+        shutil.move(str(legacy), str(target))
+        return True
+    except OSError:
+        return False

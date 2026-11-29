@@ -1012,3 +1012,13 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .chat-attach-list + .composer-actions .chip-toggle { margin-right: 8px; }
 #chat-attach { min-width: 0; }
 .config-inline { row-gap: 4px; }
+
+.brand-version {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper-deep);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}

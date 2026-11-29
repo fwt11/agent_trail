@@ -20,7 +20,7 @@ A local agent workbench: on one side a cross-agent session timeline — it disco
 - **Privacy first**: message bodies are indexed locally only (disable everything with `--no-content-index`) and never leave the machine; the HTTP console binds to 127.0.0.1 with a per-start high-entropy access token
 - **Honest degradation**: no native title → "Unnamed session"; unverified resume paths → no resume button; missing CLI → plainly reported. It never fakes capabilities
 - **Updates**: daily silent PyPI check (version metadata only, opt-out), new versions surface in the tray menu and console; upgrading is always user-initiated (tray orchestrates: stop serve → pip/pipx upgrade → restart serve); PEP 668 managed environments degrade to a manual command
-- **i18n**: the console UI and tray menu ship in Simplified Chinese and English; the console follows your browser language (`?lang=en` / `?lang=zh-CN` to override), the tray follows `LANG` (`AGENT_TRAIL_LANG` overrides)
+- **i18n**: the console UI and tray menu ship in Simplified Chinese and English; the console follows your browser language (`?lang=en` / `?lang=zh-CN` to override), the tray follows `LANG` (`SESSION_TRAIL_LANG` overrides)
 
 ## Platform support
 
@@ -66,29 +66,29 @@ pip install .
 ## Usage
 
 ```bash
-agent-trail scan      # scan once, print per-source status and record counts
-agent-trail list      # print all session metadata as JSON Lines
-agent-trail serve     # start the local console (opens the browser by default)
-agent-trail tray      # system tray app (Linux, see below)
-agent-trail update    # check PyPI and upgrade in place (--check to only check)
-agent-trail version   # print installed and latest versions
+session-trail scan      # scan once, print per-source status and record counts
+session-trail list      # print all session metadata as JSON Lines
+session-trail serve     # start the local console (opens the browser by default)
+session-trail tray      # system tray app (Linux, see below)
+session-trail update    # check PyPI and upgrade in place (--check to only check)
+session-trail version   # print installed and latest versions
 ```
 
 Common `serve` options:
 
 ```bash
-agent-trail serve --port 8731        # fixed port (random by default)
-agent-trail serve --no-browser       # do not open the browser
-agent-trail serve --no-watch         # disable inotify, poll on an interval
-agent-trail serve --interval 30      # poll interval (drops to a 5-minute safety net while watching)
-agent-trail serve --no-content-index # disable body indexing (privacy-first: search & message views off, chat still works)
+session-trail serve --port 8731        # fixed port (random by default)
+session-trail serve --no-browser       # do not open the browser
+session-trail serve --no-watch         # disable inotify, poll on an interval
+session-trail serve --interval 30      # poll interval (drops to a 5-minute safety net while watching)
+session-trail serve --no-content-index # disable body indexing (privacy-first: search & message views off, chat still works)
 ```
 
 The console URL carries a one-time high-entropy token (`http://127.0.0.1:8731/?key=…`); the token lives in the browser's sessionStorage and every API call is checked. The refresh button triggers a scan immediately.
 
 ### Workbench: messages / search / chat
 
-- **Messages & search**: supported sources are indexed in the background after each scan; the header search box full-texts message bodies, and clicking a hit opens the session with its messages. The index lives only in `~/.agent-trail/index.sqlite`, capped at 2000 messages per session and 20 KB per message.
+- **Messages & search**: supported sources are indexed in the background after each scan; the header search box full-texts message bodies, and clicking a hit opens the session with its messages. The index lives only in `~/.session-trail/index.sqlite`, capped at 2000 messages per session and 20 KB per message.
 - **Chat**: switch to the "Chat" view → pick an agent and working directory → new chat. Threads are auto-titled from the first message, agent replies stream in with Markdown rendering, and each finished turn is persisted. For CLIs that support it (claude/codex/opencode) the session reference is remembered so a thread can continue across turns. "Stop" terminates the whole process group (agent-spawned tool processes included).
 - Chat needs no server: all traffic stays on loopback behind the token, and agent subprocesses run inside the working directory you choose.
 
@@ -97,12 +97,12 @@ The console URL carries a one-time high-entropy token (`http://127.0.0.1:8731/?k
 Beyond `serve`, a tray application embeds the console in a native window and adds a tray menu: open console, refresh, start/stop service, launch at login, quit.
 
 ```bash
-agent-trail tray             # start the tray (spawns agent-trail serve)
-agent-trail tray --show      # also open the console window
-agent-trail tray --install   # manually add an applications-menu entry; --uninstall reverts
+session-trail tray             # start the tray (spawns session-trail serve)
+session-trail tray --show      # also open the console window
+session-trail tray --install   # manually add an applications-menu entry; --uninstall reverts
 ```
 
-The first `agent-trail tray` run after pip install automatically registers "Agent Trail" in the desktop applications menu (searchable from your launcher) and refreshes it on upgrades; headless sessions (SSH/servers) write nothing. Deepin's autostart launcher forces Python-script Exec entries through the system interpreter, so the entry is wrapped as `/bin/sh -c exec '<path>' tray` to keep the venv shebang working.
+The first `session-trail tray` run after pip install automatically registers "Agent Trail" in the desktop applications menu (searchable from your launcher) and refreshes it on upgrades; headless sessions (SSH/servers) write nothing. Deepin's autostart launcher forces Python-script Exec entries through the system interpreter, so the entry is wrapped as `/bin/sh -c exec '<path>' tray` to keep the venv shebang working.
 
 Two backends:
 
@@ -111,12 +111,12 @@ Two backends:
 
 ```bash
 pip install "session-trail[tray]"
-agent-trail tray          # detaches to the background (pythonw on Windows)
+session-trail tray          # detaches to the background (pythonw on Windows)
 ```
 
 Windows launch-at-login writes the HKCU Run registry key; background mode relaunches through pythonw. Note CodeBuddy's Windows product (CN desktop IDE) stores sessions elsewhere and is not supported as a source yet.
 
-`agent-trail tray` detaches from the terminal by default: the command returns immediately, logs append to `~/.agent-trail/tray.log`, and closing the terminal does not affect the tray; use `--foreground` to debug in the foreground. The tray manages `agent-trail serve` as a subprocess — **starting the tray starts the service** (stop/start from the menu; automatic restart with backoff if it dies). Closing the window only hides it; quit lives in the tray menu, or `kill $(cat ~/.agent-trail/tray.lock)`. A flock single-instance lock prevents duplicates (a second invocation prints "already running").
+`session-trail tray` detaches from the terminal by default: the command returns immediately, logs append to `~/.session-trail/tray.log`, and closing the terminal does not affect the tray; use `--foreground` to debug in the foreground. The tray manages `session-trail serve` as a subprocess — **starting the tray starts the service** (stop/start from the menu; automatic restart with backoff if it dies). Closing the window only hides it; quit lives in the tray menu, or `kill $(cat ~/.session-trail/tray.lock)`. A flock single-instance lock prevents duplicates (a second invocation prints "already running").
 
 The tray icon speaks the native StatusNotifierItem/DBusMenu protocol (`agent_trail/tray/sni.py`, implemented with Gio — libayatana does not work against Deepin 23's tray daemon; see source comments). The embedded WebView defaults to software compositing (`WEBKIT_DISABLE_DMABUF_RENDERER` / `WEBKIT_DISABLE_COMPOSITING_MODE`, overridable via env), avoiding blank windows on sessions without DRM access. All `serve`/CLI forms keep working without a desktop.
 

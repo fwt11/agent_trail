@@ -234,7 +234,7 @@ class SniTray:
         if prop == "Category":
             return GLib.Variant("s", "ApplicationStatus")
         if prop == "Id":
-            return GLib.Variant("s", "agent-trail")
+            return GLib.Variant("s", "session-trail")
         if prop == "Title":
             return GLib.Variant("s", self._title)
         if prop == "Status":

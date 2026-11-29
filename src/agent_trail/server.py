@@ -56,7 +56,7 @@ class LocalServer:
         if self._thread is None or not self._thread.is_alive():
             self._thread = threading.Thread(
                 target=self._httpd.serve_forever,
-                name="agent-trail-http",
+                name="session-trail-http",
                 daemon=True,
             )
             self._thread.start()
@@ -106,6 +106,8 @@ class LocalServer:
         statuses = [asdict(status) for status in self.scanner.statuses]
         scanned = [status["last_scanned_at"] for status in statuses if status["last_scanned_at"]]
         sessions = self.store.list_sessions(SessionFilter(limit=1_000_000))
+        from . import update as _update_mod
+
         return {
             "sources": statuses,
             "last_scanned_at": max(scanned) if scanned else None,
@@ -113,6 +115,7 @@ class LocalServer:
             "content_enabled": self.indexer is not None,
             "fts_available": self.store.fts_available,
             "chat_enabled": self.chat is not None,
+            "version": _update_mod.current_version(),
         }
 
     def _session_messages(self, query: dict[str, list[str]]) -> dict[str, Any]:
@@ -208,14 +211,14 @@ class LocalServer:
         from . import update as _update
 
         current = _update.current_version()
-        cached = _update.read_cache(Path.home() / ".agent-trail")
+        cached = _update.read_cache(Path.home() / ".session-trail")
         latest = (cached or {}).get("latest")
         return {
             "current": current,
             "latest": latest,
             "has_update": _update.has_update(current, latest),
             "checked_at": (cached or {}).get("checked_at"),
-            "cache_age": _update.cache_age(Path.home() / ".agent-trail"),
+            "cache_age": _update.cache_age(Path.home() / ".session-trail"),
             "error": (cached or {}).get("error"),
         }
 
@@ -224,7 +227,7 @@ class LocalServer:
         from . import update as _update
 
         current = _update.current_version()
-        latest = _update.latest_version(Path.home() / ".agent-trail", force=True)
+        latest = _update.latest_version(Path.home() / ".session-trail", force=True)
         return {
             "current": current,
             "latest": latest,

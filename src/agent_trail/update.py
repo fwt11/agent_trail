@@ -4,7 +4,7 @@
 - 版本检查只向 pypi.org 查询本包的最新版本号（元数据查询，不携带任何
   用户数据），结果缓存一天；`--no-update-check` / AGENT_TRAIL_NO_UPDATE_CHECK
   可整体关闭
-- 升级必须由用户显式触发（托盘菜单 / `agent-trail update`），不做静默
+- 升级必须由用户显式触发（托盘菜单 / `session-trail update`），不做静默
   自动更新——适配器在追赶各 agent 的数据格式，静默升级可能在用户不知情
   时改变行为
 - 升级在当前解释器环境执行（venv/pipx 自感知）；PEP 668 外部管控环境
@@ -134,10 +134,10 @@ def _installing_pip_command() -> list[str] | None:
     """找一条能升级**本包**的 pip 命令。
 
     sys.executable 不总可靠（托盘可能经 app-launch-helper 换解释器、
-    源码运行时根本没有 dist-info）。优先级：agent-trail 可执行文件所在
+    源码运行时根本没有 dist-info）。优先级：session-trail 可执行文件所在
     环境的 pip > 当前解释器的 pip 模块。
     """
-    trail = shutil.which("agent-trail")
+    trail = shutil.which("session-trail")
     if trail:
         sibling_pip = Path(trail).parent / "pip"
         if sibling_pip.is_file() and importlib.util.find_spec("pip") is not None:
