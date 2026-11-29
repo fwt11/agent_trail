@@ -1001,3 +1001,14 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 }
 .quota-badge.is-low { background: rgba(173, 133, 66, .15); color: #705626; }
 .quota-badge.is-limited { background: rgba(201, 85, 50, .14); color: var(--rust-dark); }
+
+/* ---- 配置 chips 溢出修复：多配置项时换行整齐、附件按钮不变形 ---- */
+.composer-actions {
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 8px;
+}
+.composer-actions .chip-toggle { flex: none; }
+.chat-attach-list + .composer-actions .chip-toggle { margin-right: 8px; }
+#chat-attach { min-width: 0; }
+.config-inline { row-gap: 4px; }
