@@ -133,6 +133,44 @@ def tr(key: str, **params) -> str:
 
 
 LOCK_PATH = Path.home() / ".session-trail" / "tray.lock"
+
+
+def resolve_cli_command() -> list[str]:
+    """定位 session-trail CLI 的启动命令（desktop Exec/自启用）。
+
+    PATH 上的 console_scripts 优先（验证其解释器存活——editable 安装
+    的 shim 依赖创建它的 venv，venv 消失即死链）；随后用户 bin 常见
+    位置；都不稳时用当前解释器 `-m agent_trail`（只依赖解释器本身）。
+    """
+    found = shutil.which("session-trail")
+    if found and Path(found).is_file():
+        # console_scripts 是 python 脚本，shebang 指向创建它的解释器；
+        # 解释器不在了 = shim 死了，跳过
+        try:
+            shebang = Path(found).open("rb").readline().decode("utf-8", errors="replace")
+            if shebang.startswith("#!"):
+                interpreter = shebang[2:].strip()
+                interpreter_path = interpreter.split(" ")[0]
+                if interpreter_path and not Path(interpreter_path).exists():
+                    found = None  # 死 shim
+        except OSError:
+            found = None
+    if found:
+        return [found]
+    home = Path.home()
+    for directory in (
+        home / ".local" / "bin",
+        home / ".local" / "share" / "mise" / "shims",
+        home / ".cargo" / "bin",
+        Path(sys.prefix) / "bin",
+    ):
+        candidate = Path(directory) / "session-trail"
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return [str(candidate)]
+        except OSError:
+            continue
+    return [sys.executable, "-m", "agent_trail"]
 # 单实例"再显示一次"请求文件：desktop 图标第二次点击时，新进程发现
 # 托盘已在运行，写此文件后退出；运行中的托盘轮询到即打开控制台窗口。
 SHOW_REQUEST_PATH = Path.home() / ".session-trail" / "tray.show"
@@ -482,7 +520,7 @@ def ensure_desktop_entry() -> None:
     executable = shutil.which("session-trail") or sys.argv[0]
     if not _looks_executable(executable):
         return
-    entry = render_desktop_entry(executable, ICON_PATH, extra_args=("--show",))
+    entry = render_desktop_entry(resolve_cli_command(), ICON_PATH, extra_args=("--show",))
     try:
         if not APP_MENU_PATH.exists() or APP_MENU_PATH.read_text(encoding="utf-8") != entry:
             APP_MENU_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -494,7 +532,7 @@ def ensure_desktop_entry() -> None:
         pass  # 桌面注册失败不影响托盘本身；--install/--uninstall 仍可手动操作
 
 
-def render_desktop_entry(executable: str, icon: Path,
+def render_desktop_entry(command: list[str], icon: Path,
                          template: Path = DESKTOP_TEMPLATE,
                          extra_args: tuple[str, ...] = ()) -> str:
     # Deepin 的 app-launch-helper 会对「指向 Python 脚本」的 Exec 强制改用
@@ -504,10 +542,11 @@ def render_desktop_entry(executable: str, icon: Path,
     # 此时回退为直连形式。extra_args 必须放进 -c 脚本内部（拼在外面只
     # 会成为 sh 的 $0）。
     args_text = "".join(f" {arg}" for arg in extra_args)
-    if "'" not in executable:
-        exec_line = f'/bin/sh -c "exec \'{executable}\' tray{args_text}"'
-    else:
-        exec_line = f"{executable} tray{args_text}"
+    inner = " ".join(
+        f"'{part}'" if "'" not in part else "\"" + part.replace('"', "'\\''") + "\""
+        for part in command
+    )
+    exec_line = f'/bin/sh -c "exec {inner} tray{args_text}"'
     text = template.read_text(encoding="utf-8")
     return text.replace("@EXEC@", exec_line).replace("@ICON@", str(icon))
 
@@ -539,7 +578,7 @@ def set_autostart(enabled: bool, executable: str, icon: Path,
         return
     if enabled:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(render_desktop_entry(executable, icon, template), encoding="utf-8")
+        target.write_text(render_desktop_entry(resolve_cli_command(), icon, template), encoding="utf-8")
     elif target.exists():
         target.unlink()
 
@@ -738,7 +777,7 @@ def run_gtk(icon_path: Path, show: bool = False) -> int:
                 self.core.start()
 
         def toggle_autostart(self, *_args) -> None:
-            set_autostart(not autostart_enabled(), self._agent_trail_bin(), icon_path)
+            set_autostart(not autostart_enabled(), None, icon_path)
             self.update_menu()
 
         @staticmethod
@@ -940,7 +979,7 @@ def run_web(icon_path: Path, show: bool = False) -> int:
                 self.core.start()
 
         def toggle_autostart(self, *args):
-            set_autostart(not autostart_enabled(), self._agent_trail_bin(), icon_path)
+            set_autostart(not autostart_enabled(), None, icon_path)
 
         def refresh_now(self, *args):
             def worker():
@@ -1090,7 +1129,7 @@ def main(argv: list[str] | None = None) -> int:
         APP_MENU_PATH.parent.mkdir(parents=True, exist_ok=True)
         executable = shutil.which("session-trail") or sys.argv[0]
         APP_MENU_PATH.write_text(
-            render_desktop_entry(executable, ICON_PATH, extra_args=("--show",)),
+            render_desktop_entry(resolve_cli_command(), ICON_PATH, extra_args=("--show",)),
             encoding="utf-8",
         )
         print(tr("install.done", path=APP_MENU_PATH))
