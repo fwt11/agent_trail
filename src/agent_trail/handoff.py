@@ -30,7 +30,16 @@ from .store import LocalStore
 
 RECENT_MESSAGES = 30
 MAX_MESSAGE_CHARS = 2000
+# 字节预算（Orbital RECAP_CAP_BYTES 思路）：简报 60KB、全量记录 200KB。
+# 溢出保第一条用户消息 + 能放下的最新消息（oldest-first 驱逐），并注明
+# 全文所在位置。
 MAX_BRIEF_CHARS = 60000
+MAX_TRANSCRIPT_CHARS = 200000
+# 目标 agent 上下文窗口的保守映射（ACP 会话未上报窗口时用；字符而非 token）
+TARGET_WINDOW_CHARS: dict[str, int] = {
+    "claude-code": 600000,
+    "kimi-code": 760000,
+}
 
 # 项目级记忆/计划文件（agent 自会读取，交接只列清单）
 MEMORY_FILES = ("CLAUDE.md", "AGENTS.md", "KIMI.md")
@@ -135,6 +144,43 @@ def _memory_files(workdir: str) -> list[str]:
 # ---- 素材收集 ----
 
 
+def _source_log_paths(session: ActivitySession, adapter: BaseAdapter | None) -> list[str]:
+    """源会话的原生记录路径（Orbital source-logs 块的等价物）。
+
+    只列路径不注入内容：目标 agent 需要更早细节时自行阅读。
+    """
+    paths: list[str] = []
+    if session.source_locator:
+        paths.append(session.source_locator)
+        locator = Path(session.source_locator)
+        # 各家原生线程目录在 locator 附近：kimi 的 wire.jsonl、opencode
+        # legacy 的 message 目录、claude 的 transcript 同目录等。
+        for extra in (
+            locator.parent / "agents" / "main" / "wire.jsonl",
+        ):
+            if extra.is_file():
+                paths.append(str(extra))
+    if adapter is not None:
+        for attr in ("cli_path", "database_path", "config_root"):
+            candidate = getattr(adapter, attr, None)
+            if candidate is not None:
+                paths.append(f"{candidate}（{session.source} 的本地库/配置，含该会话的持久记录）")
+                break
+    # 去重保序
+    seen: set[str] = set()
+    ordered = []
+    for item in paths:
+        if item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return ordered
+
+
+def _thread_source_paths(store: LocalStore, thread) -> list[str]:
+    store_path = getattr(store, "path", None)
+    return [str(store_path)] if store_path else []
+
+
 def _collect_messages(
     store: LocalStore, adapter: BaseAdapter | None, session: ActivitySession
 ) -> list[dict]:
@@ -150,15 +196,48 @@ def _collect_messages(
     return [{"role": m.role, "text": m.text, "timestamp": m.timestamp} for m in content.messages]
 
 
-def _format_transcript(messages: list[dict]) -> str:
-    lines = ["# 会话全量记录", ""]
-    for message in messages:
+def _format_transcript(messages: list[dict], budget: int = MAX_TRANSCRIPT_CHARS) -> str:
+    """全量记录导出：预算内全部保留；溢出保第一条用户消息（任务起点）+
+    最新可放下的消息（oldest-first 驱逐），并注明省略数量。"""
+    rendered: list[str] = []
+    total = 0
+    omitted = 0
+    first_user = next((m for m in messages if m["role"] == "user"), None)
+    first_user_chunk = None
+    if first_user is not None:
+        first_user_chunk = (
+            "## [用户]（任务起点）\n\n"
+            + _clip(first_user["text"], MAX_MESSAGE_CHARS * 2)
+            + "\n"
+        )
+        total += len(first_user_chunk)
+    # 从最新往回装：预算减去首条预留
+    fit_budget = budget - (len(first_user_chunk) if first_user_chunk else 0) - 600
+    for message in reversed(messages):
+        if first_user is not None and message is first_user:
+            continue
         role_label = {"user": "用户", "assistant": "助手"}.get(message["role"], message["role"])
         stamp = _fmt_time(message.get("timestamp"))
-        lines.append(f"## [{role_label}] {stamp}")
+        chunk = (
+            f"## [{role_label}] {stamp}\n\n"
+            + _clip(message["text"], MAX_MESSAGE_CHARS * 2)
+            + "\n"
+        )
+        if total + len(chunk) > fit_budget and rendered:
+            omitted += 1
+            continue
+        total += len(chunk)
+        rendered.append(chunk)
+    rendered.reverse()
+    lines = ["# 会话全量记录", ""]
+    if first_user_chunk is not None:
+        lines.append(first_user_chunk)
+        lines.append("> ⤴ 以上为任务起点的第一条用户消息")
         lines.append("")
-        lines.append(_clip(message["text"], MAX_MESSAGE_CHARS * 2))
+    lines.extend(rendered)
+    if omitted:
         lines.append("")
+        lines.append(f"…[超出预算，省略 {omitted} 条较早消息；更早细节请按简报中的源记录路径自行阅读]")
     return "\n".join(lines)
 
 
@@ -174,8 +253,10 @@ def build_handoff(
     messages = _collect_messages(store, adapter, session)
     todos = _todos(session.source, adapter, session) if adapter is not None else []
     memory = _memory_files(session.workdir)
+    source_paths = _source_log_paths(session, adapter)
 
-    transcript = _format_transcript(messages) if messages else "# 会话全量记录\n\n（该来源暂无可解析的正文记录。）\n"
+    transcript_budget = min(MAX_TRANSCRIPT_CHARS, TARGET_WINDOW_CHARS.get(target_source, MAX_TRANSCRIPT_CHARS) // 3)
+    transcript = _format_transcript(messages, budget=transcript_budget) if messages else "# 会话全量记录\n\n（该来源暂无可解析的正文记录。）\n"
 
     title = session.title or thread_title or "未命名任务"
     now = _utc_now()
@@ -217,6 +298,15 @@ def build_handoff(
         brief_lines.append("（该来源无持久化待办记录。）")
     brief_lines.append("")
 
+    brief_lines.append("## 源记录路径（需要更早细节时自行阅读，此处不注入内容）")
+    brief_lines.append("")
+    if source_paths:
+        for path in source_paths:
+            brief_lines.append(f"- `{path}`")
+    else:
+        brief_lines.append("（未发现源记录文件。）")
+    brief_lines.append("")
+
     brief_lines.append("## 记忆与计划文件（请自行阅读）")
     brief_lines.append("")
     if memory:
@@ -241,6 +331,7 @@ def build_handoff(
         "messages": len(messages),
         "todos": len(todos),
         "memory_files": len(memory),
+        "source_paths": len(source_paths),
         "brief_chars": len(brief),
         "transcript_chars": len(transcript),
         "as_of": now,
@@ -259,6 +350,7 @@ def build_handoff_from_thread(
         for m in store.thread_messages(thread.id)
     ]
     memory = _memory_files(thread.workdir)
+    source_paths = _thread_source_paths(store, thread)
     transcript = _format_transcript(messages) if messages else "# 会话全量记录\n\n（线程内暂无消息。）\n"
     title = thread.title or "未命名任务"
     now = _utc_now()
@@ -285,6 +377,12 @@ def build_handoff_from_thread(
         brief_lines.append("（线程内暂无消息。）")
         brief_lines.append("")
 
+    brief_lines.append("## 源记录路径（需要更早细节时自行阅读）")
+    brief_lines.append("")
+    for path_item in source_paths:
+        brief_lines.append(f"- `{path_item}`（应用内聊天线程的本地库）")
+    brief_lines.append("")
+
     brief_lines.append("## 记忆与计划文件（请自行阅读）")
     brief_lines.append("")
     if memory:
@@ -298,6 +396,7 @@ def build_handoff_from_thread(
         "messages": len(messages),
         "todos": 0,
         "memory_files": len(memory),
+        "source_paths": len(source_paths),
         "brief_chars": len(brief),
         "transcript_chars": len(transcript),
         "as_of": now,

@@ -249,13 +249,14 @@ class ChatManager:
         source_session: str,
         target_source: str,
         workdir: str | None,
+        polish: bool = False,
     ) -> dict:
         """从源会话/线程生成交接文档并派生目标 agent 的新线程。
 
         parent_ref 溯源；简报与全量记录落盘为新线程的 chat_uploads；
         种子用户消息（带 resource_link 附件）入库但不自动发送。
         """
-        from .handoff import build_handoff, build_handoff_from_thread
+        from .handoff import HandoffResult, build_handoff, build_handoff_from_thread
 
         backend = CHAT_BACKENDS.get(target_source)
         if backend is None:
@@ -266,6 +267,7 @@ class ChatManager:
         parent_ref: str | None = None
         result = None
         session = None
+        polish_note = None
         if source_session and ":" in source_session:
             source, session_id = source_session.split(":", 1)
             if source == "__thread__":
@@ -285,6 +287,29 @@ class ChatManager:
                 result = build_handoff(self.store, [item for item in self.adapters], session, target_source)
         else:
             raise ChatError("invalid source session")
+
+        # 润色开关（Orbital 无等价物，用户要求的可选增强）：源 agent 可用
+        # 且支持 one-shot -p 时，让它自己写一段状态总结替换机械简报的
+        # "最近对话"段。失败/超时静默回退并如实标注。
+        if polish:
+            polished = self._try_polish(source, session, result.brief)
+            if polished:
+                result = HandoffResult(
+                    brief=polished,
+                    transcript=result.transcript,
+                    stats={**result.stats, "polished": True},
+                )
+            else:
+                polish_note = "源 agent 不可用或润色失败，已使用机械简报。"
+                result = HandoffResult(
+                    brief=result.brief.replace(
+                        "## 最近对话（末尾部分）",
+                        f"> {polish_note}\n\n## 最近对话（末尾部分）",
+                        1,
+                    ),
+                    transcript=result.transcript,
+                    stats={**result.stats, "polished": False, "polish_note": polish_note},
+                )
 
         directory = Path(workdir).expanduser() if workdir else Path.home()
         if not directory.is_dir():
@@ -330,6 +355,76 @@ class ChatManager:
             "brief_path": str(brief_path),
             "transcript_path": str(transcript_path),
         }
+
+    def _try_polish(self, source: str, session, fallback_brief: str) -> str | None:
+        """让源 agent 自己为交接写一段状态总结（60s 超时；失败返回 None）。
+
+        仅对支持 one-shot `-p` 的来源可用（kimi/claude/codebuddy 系）。
+        """
+        import subprocess
+
+        from .adapters.chat_parsers import CHAT_BACKENDS
+
+        backend = CHAT_BACKENDS.get(source)
+        if backend is None or backend.prompt_via != "argv" or session is None:
+            return None
+        executable = backend.resolve_executable()
+        if executable is None:
+            return None
+        prompt = (
+            "你即将把当前任务交接给另一个 agent 继续。请基于我们这次会话的内容，"
+            "写一份 200-400 字的交接状态简报，包含：任务目标、已完成的关键步骤、"
+            "当前进行到哪、下一步建议。只输出简报本身，不要寒暄。"
+        )
+        argv = backend.build_argv(None)
+        argv.append(prompt)
+        if not shutil.which(argv[0]):
+            argv[0] = executable
+        try:
+            result = subprocess.run(
+                argv,
+                cwd=session.workdir if Path(session.workdir).is_dir() else None,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+                start_new_session=True,
+                env=_user_env(),
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode != 0:
+            return None
+        output = (result.stdout or "").strip()
+        if not output or len(output) < 40:
+            return None
+        # 解析输出里的纯文本回复（stream-json 行或纯文本都容忍）
+        import json as _json
+
+        parts: list[str] = []
+        for line in output.splitlines():
+            line = line.strip()
+            if not line.startswith("{"):
+                parts.append(line)
+                continue
+            try:
+                payload = _json.loads(line)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if payload.get("role") == "assistant":
+                content = payload.get("content")
+                if isinstance(content, str):
+                    parts.append(content)
+                elif isinstance(content, list):
+                    parts.extend(
+                        str(block.get("text"))
+                        for block in content
+                        if isinstance(block, dict) and block.get("text")
+                    )
+        text = "\n".join(p for p in parts if p).strip()
+        return text or None
 
     def set_thread_settings(self, thread_id: str, values: dict[str, str]) -> None:
         thread = self.store.get_thread(thread_id)

@@ -658,6 +658,7 @@ async function createHandoff() {
         source_session: info.sourceSession,
         target_source: target,
         workdir: info.workdir || null,
+        polish: document.getElementById("handoff-polish").checked,
       }),
     });
     document.getElementById("handoff-dialog").close();

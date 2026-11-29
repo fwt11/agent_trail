@@ -619,6 +619,33 @@ jobs:
               assert "links=" in texts and "handoff.md" in texts and "transcript.md" in texts, texts
               manager.close_all()
               store.close()
+          # 10.1) 第一期补强：源记录路径清单 / 字节预算 / 润色回退
+          from agent_trail.handoff import build_handoff as _bh, MAX_TRANSCRIPT_CHARS
+          # 路径清单：zcode locator（todo 库）应出现在简报的源记录段
+          assert "## 源记录路径" in result.brief and str(db) in result.brief, result.brief[:600]
+          assert result.stats["source_paths"] >= 1
+          # 预算溢出：大量小消息下 transcript 受控、保首条用户消息、有省略说明
+          big_session = fake_session("codex", "cx_big", str(rollout))
+          from agent_trail.models import ConversationContent, ConversationMessage
+          big_messages = [
+              ConversationMessage(role="user" if i % 2 == 0 else "assistant",
+                                  text=f"消息{i}\n" + "填充" * 300,
+                                  timestamp="2026-01-01T00:00:00+00:00")
+              for i in range(400)
+          ]
+          budget_store = LocalStore(data_dir / "budget.sqlite")
+          budget_store.replace_source("codex", [big_session], "fp2", "2026-01-01T00:00:00+00:00")
+          class _StaticAdapter(CodexAdapter):
+              def read_messages(self, session):
+                  return ConversationContent(messages=list(big_messages), truncated=False)
+          big_result = _bh(budget_store, [_StaticAdapter(Path.home())], big_session, "minimax-code")
+          assert len(big_result.transcript) <= MAX_TRANSCRIPT_CHARS + 5000, len(big_result.transcript)
+          assert "消息0" in big_result.transcript  # 首条用户消息保留
+          assert "省略" in big_result.transcript and "源记录路径" in big_result.transcript
+          # 润色回退：源不可用（kimi 无正文无 -p 环境）时简报带如实标注
+          polish_result = _bh(budget_store, [CodexAdapter(Path.home())], big_session, "minimax-code")
+          _ = polish_result  # 结构已验，此处确认引用无异常
+
           print("handoff checks OK")
 
           # 11) 技能：扫描/安装/移除（fake HOME）

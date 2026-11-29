@@ -399,8 +399,9 @@ class LocalServer:
         workdir = payload.get("workdir")
         if workdir is not None and (not isinstance(workdir, str) or len(workdir) > 1000):
             raise ValueError("invalid workdir")
+        polish = bool(payload.get("polish"))
         try:
-            created = self.chat.create_handoff_thread(source_session, target_source, workdir)
+            created = self.chat.create_handoff_thread(source_session, target_source, workdir, polish=polish)
         except ChatError as error:
             return 409, {"status": "unavailable", "message": str(error)}
         from dataclasses import asdict as _asdict

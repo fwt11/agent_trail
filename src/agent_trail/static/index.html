@@ -192,6 +192,10 @@
     </div>
     <p class="handoff-desc" data-i18n="handoff.desc">生成简报与全量对话记录，派生一个新线程，由目标 agent 接管继续。</p>
     <div id="handoff-agents" class="agent-pills" role="group" data-i18n-attr="aria-label:chat.agent"></div>
+    <label class="handoff-polish">
+      <input id="handoff-polish" type="checkbox">
+      <span data-i18n="handoff.polish">让源 agent 先写交接摘要（可用时；不可用自动回退机械简报）</span>
+    </label>
     <button id="handoff-create" class="button button-accent" type="button" data-i18n="handoff.create">创建交接线程</button>
   </dialog>
 

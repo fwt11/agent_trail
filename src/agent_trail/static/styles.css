@@ -976,3 +976,14 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .skill-actions { text-align: right; }
 .skill-remove { font-size: 11px; }
 .skills-empty { margin: 16px; color: var(--muted); font-size: 12px; }
+
+.handoff-polish {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.handoff-polish input { margin-top: 2px; }
