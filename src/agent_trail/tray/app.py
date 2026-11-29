@@ -80,6 +80,8 @@ STRINGS = {
         "menu.upgrade": "升级到 {v}",
         "menu.upgrading": "升级中…",
         "menu.check_update": "检查更新",
+        "menu.checking": "检查中…",
+        "menu.up_to_date": "已是最新（{v}）",
         "menu.restart_tray": "重启托盘（生效新版本）",
         "menu.quit": "退出",
         "install.removed": "已移除 {path}",
@@ -105,6 +107,8 @@ STRINGS = {
         "menu.upgrade": "Upgrade to {v}",
         "menu.upgrading": "Upgrading…",
         "menu.check_update": "Check for updates",
+        "menu.checking": "Checking…",
+        "menu.up_to_date": "Up to date ({v})",
         "menu.restart_tray": "Restart tray to apply",
         "menu.quit": "Quit",
         "install.removed": "Removed {path}",
@@ -161,7 +165,18 @@ class UpdateState:
         self.latest: str | None = None
         self.upgrading = False
         self.upgraded = False
+        self.checking = False
+        self.checked = False  # 本次运行至少点过一次"检查更新"（供反馈）
         self.failed_hint: str | None = None
+
+    @property
+    def current(self) -> str | None:
+        try:
+            from .. import update as upd
+
+            return upd.current_version()
+        except Exception:
+            return None
 
     @property
     def has_update(self) -> bool:
@@ -180,7 +195,12 @@ class UpdateState:
             return
         if upd.no_update_check():
             return
-        self.latest = upd.latest_version(_UPDATE_DATA_DIR, force=force) or None
+        self.checking = True
+        try:
+            self.latest = upd.latest_version(_UPDATE_DATA_DIR, force=force) or None
+        finally:
+            self.checking = False
+        self.checked = True
 
     def run(self, rebuild) -> None:
         """编排升级：停 serve → 升级 → 重启 serve；rebuild() 刷新菜单。"""
@@ -580,6 +600,8 @@ def run_gtk(icon_path: Path, show: bool = False) -> int:
                 GLib.idle_add(self.update_menu)
 
         def check_update_now(self) -> None:
+            self.updates.checking = True
+            self.update_menu()
             threading.Thread(target=lambda: (
                 self.updates.check(force=True),
                 GLib.idle_add(self.update_menu),
@@ -632,8 +654,15 @@ def run_gtk(icon_path: Path, show: bool = False) -> int:
                 ))
             if self.updates.failed_hint:
                 items.append(MenuSpec(self.updates.failed_hint, enabled=False))
-            items.append(MenuSpec(tr("menu.check_update"),
-                                  enabled=not self.updates.upgrading,
+            check_label = (
+                tr("menu.checking")
+                if self.updates.checking
+                else tr("menu.up_to_date").format(v=self.updates.current or "?")
+                if self.updates.checked and not self.updates.has_update
+                else tr("menu.check_update")
+            )
+            items.append(MenuSpec(check_label,
+                                  enabled=not self.updates.checking,
                                   action=self.check_update_now))
             items.append(MenuSpec(is_separator=True))
             items.append(MenuSpec(tr("menu.quit"), action=self.quit))
@@ -791,7 +820,17 @@ def run_web(icon_path: Path, show: bool = False) -> int:
                     pystray.MenuItem(lambda *a: self.updates.failed_hint or "",
                                      None, enabled=False,
                                      visible=lambda *a: bool(self.updates.failed_hint)),
-                    pystray.MenuItem(tr("menu.check_update"), self.check_update_now),
+                    pystray.MenuItem(
+                        lambda *a: (
+                            tr("menu.checking")
+                            if self.updates.checking
+                            else tr("menu.up_to_date").format(v=self.updates.current or "?")
+                            if self.updates.checked and not self.updates.has_update
+                            else tr("menu.check_update")
+                        ),
+                        self.check_update_now,
+                        enabled=lambda *a: not self.updates.checking,
+                    ),
                     pystray.Menu.SEPARATOR,
                     pystray.MenuItem(tr("menu.quit"), self.quit),
                 ),

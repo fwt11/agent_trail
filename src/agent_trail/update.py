@@ -130,16 +130,32 @@ def _externally_managed() -> bool:
     return (stdlib.parent / "EXTERNALLY-MANAGED").is_file()
 
 
+def _installing_pip_command() -> list[str] | None:
+    """找一条能升级**本包**的 pip 命令。
+
+    sys.executable 不总可靠（托盘可能经 app-launch-helper 换解释器、
+    源码运行时根本没有 dist-info）。优先级：agent-trail 可执行文件所在
+    环境的 pip > 当前解释器的 pip 模块。
+    """
+    trail = shutil.which("agent-trail")
+    if trail:
+        sibling_pip = Path(trail).parent / "pip"
+        if sibling_pip.is_file() and importlib.util.find_spec("pip") is not None:
+            return [str(sibling_pip), "install", "--upgrade", PACKAGE]
+    if importlib.util.find_spec("pip") is not None:
+        return [sys.executable, "-m", "pip", "install", "--upgrade", PACKAGE]
+    return None
+
+
 def upgrade_plan() -> dict | None:
     """返回升级命令计划；None 表示该环境无法自升级（附手动提示）。"""
     if _externally_managed():
         return None
     if _is_pipx() and shutil.which("pipx"):
         return {"kind": "pipx", "cmd": ["pipx", "upgrade", PACKAGE]}
-    import importlib.util
-
-    if importlib.util.find_spec("pip") is not None:
-        return {"kind": "pip", "cmd": [sys.executable, "-m", "pip", "install", "--upgrade", PACKAGE]}
+    pip_cmd = _installing_pip_command()
+    if pip_cmd is not None:
+        return {"kind": "pip", "cmd": pip_cmd}
     return None
 
 
