@@ -1623,6 +1623,19 @@ function renderApprovals(approvals) {
   }
 }
 
+// 部分 agent 的选项名冗长（如 CodeBuddy 的 "Local Environment"）：
+// 显示时缩短，实际 value 不动（选择仍发原值）。
+const SHORT_OPTION_NAMES = Object.freeze({
+  "local environment": "Local",
+  "sandbox environment": "Sandbox",
+  "cloud environment": "Cloud",
+});
+
+function shortOptionName(name) {
+  if (!name) return name;
+  return SHORT_OPTION_NAMES[name.trim().toLowerCase()] || name;
+}
+
 // ---- 线程/起始页配置选择器（完全通用：agent 返回什么 configOptions
 // 就渲染什么，用 agent 自己的命名——对每个 agent 同等看待）----
 
@@ -1646,7 +1659,10 @@ function renderConfigChips(options, thread) {
       // “自动”= 不覆盖，用 agent 自己的默认；未选过时自动选中。
       select.add(new Option(t("chat.config_auto"), ""));
       for (const choice of choices) {
-        select.add(new Option(choice.name || choice.value, choice.value));
+        const fullName = choice.name || choice.value;
+        const option = new Option(shortOptionName(fullName), choice.value);
+        option.title = fullName;
+        select.append(option);
       }
       select.value = current;
       if (!select.value) select.value = "";
