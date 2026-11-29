@@ -963,6 +963,8 @@ async function loadChatCapabilities() {
     if (!agent.available) pill.classList.add("is-unavailable");
     pill.title = agent.available ? "" : t("chat.agent_missing_hint");
     pill.append(makeToolMark(agent.source), element("span", "", sourceLabel(agent.source)));
+    const quotaTag = quotaBadge(agent);
+    if (quotaTag) pill.append(quotaTag);
     if (agent.available) {
       pill.addEventListener("click", () => {
         chatState.selectedAgent = agent.source;
@@ -1062,6 +1064,7 @@ async function createThread() {
         source,
         workdir: workdir || null,
         settings: chatState.startSettings,
+        respect_quota: true,
       }),
     });
     await loadChatThreads();

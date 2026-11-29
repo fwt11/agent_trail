@@ -137,6 +137,7 @@ class ChatManager:
         self.adapters = list(adapters)
         self.uploads_dir = Path(uploads_dir) if uploads_dir else None
         self.memory_enabled = memory_enabled
+        self.data_dir = self.uploads_dir.parent if self.uploads_dir else None
         self._turns: dict[str, _TurnBase] = {}
         self._acp_clients: dict[str, tuple[AcpClient, float]] = {}
         self._approvals: dict[str, tuple[threading.Event, dict]] = {}
@@ -974,6 +975,15 @@ class _ChatTask(_TurnBase, threading.Thread):
             elif event.type == "error":
                 error_text = event.text
                 self._emit({"type": "error", "text": event.text})
+        # 额度事件落盘（隔离原则：只进 quota store，不进任何上下文）
+        rate_event = getattr(parse_line, "rate_limit_event", None)
+        if rate_event and self.manager.data_dir:
+            try:
+                from .quota import note_rate_limit_event
+
+                note_rate_limit_event(self.manager.data_dir, self.thread.source, rate_event)
+            except Exception:
+                pass
         if self._cancel.is_set():
             self._terminate()
         exit_code = self._wait_exit()

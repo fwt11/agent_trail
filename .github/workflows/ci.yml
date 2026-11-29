@@ -691,6 +691,26 @@ jobs:
                   raise AssertionError("unknown skill path accepted")
           print("skills checks OK")
 
+          # 12) 额度感知：事实模型/快照过期失效/避让/隔离（离线，不外呼）
+          from agent_trail.adapters.chat_parsers import CHAT_BACKENDS as _CB
+          from agent_trail.quota import note_rate_limit_event as _nrl, snapshot as _qs, prefer_not_limited as _pnl
+          _parser = _CB["claude-code"].create_parser()
+          _parser('{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}}}')
+          assert _parser('{"type":"rate_limit_event","raw":{"unifiedWindows":{"five_hour":{"utilization":1.0,"resets_at":9999999999},"seven_day":{"utilization":0.67,"resets_at":1799999999}}}}') is None
+          _parser('{"type":"result","result":"done","session_id":"s"}')
+          assert _parser.rate_limit_event is not None
+          with tempfile.TemporaryDirectory() as tmp:
+              _qdir = Path(tmp)
+              _nrl(_qdir, "claude-code", _parser.rate_limit_event)
+              _cc = _qs(_qdir)["claude-code"]
+              assert _cc["limited"] is True and _cc["windows"]["weekly"]["used_pct"] == 67
+              assert _pnl(["claude-code", "kimi-code"], _qdir) == "kimi-code"
+              assert "claude-code" not in _qs(_qdir, now=99999999999)  # 快照过期失效
+              # 窗口重置时间已过 → limited 失效 → 不再避让（用过去式 resets_at）
+              _nrl(_qdir, "codex", {"type": "rate_limit_event", "raw": {"unifiedWindows": {"five_hour": {"utilization": 1.0, "resets_at": 1000}}}})
+              assert _pnl(["codex"], _qdir) == "codex"
+          print("quota checks OK")
+
           print("workbench unit checks OK on", sys.platform)
           PY
       - name: Smoke test in a fresh venv

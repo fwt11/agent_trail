@@ -234,12 +234,18 @@ def _claude_argv(resume_ref: str | None) -> list[str]:
 class _ClaudeStreamParser:
     def __init__(self) -> None:
         self._partial_pending = False
+        # 被动捕获的额度事件（push-only：绝不主动探测），由 ChatManager
+        # 在回合结束时读取并落盘 quota store。
+        self.rate_limit_event: dict | None = None
 
     def __call__(self, raw: str) -> ChatEvent | None:
         value = _json_dict(raw)
         if value is None:
             return None
         kind = value.get("type")
+        if kind == "rate_limit_event":
+            self.rate_limit_event = value
+            return None
         if kind == "stream_event":
             event = value.get("event")
             if not isinstance(event, dict):

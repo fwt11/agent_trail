@@ -987,3 +987,17 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   line-height: 1.5;
 }
 .handoff-polish input { margin-top: 2px; }
+
+/* ---- 额度油表 ---- */
+.quota-badge {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(76, 133, 105, .12);
+  color: var(--forest);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+.quota-badge.is-low { background: rgba(173, 133, 66, .15); color: #705626; }
+.quota-badge.is-limited { background: rgba(201, 85, 50, .14); color: var(--rust-dark); }

@@ -41,6 +41,7 @@ class LocalServer:
         self.launcher = launcher or TerminalLauncher()
         self.indexer = indexer
         self.chat = chat
+        self.data_dir = chat.data_dir if chat is not None else None
         self.key = secrets.token_urlsafe(32)
         self._httpd = ThreadingHTTPServer(("127.0.0.1", port), _RequestHandler)
         self._httpd.app = self
@@ -292,8 +293,9 @@ class LocalServer:
             if not isinstance(value, str) or len(value) > 200:
                 raise ValueError(f"invalid setting value for {key}")
             cleaned[key] = value
+        respect_quota = bool(payload.get("respect_quota"))
         try:
-            thread = self.chat.create_thread(source, workdir, title, config=cleaned)
+            thread = self.chat.create_thread(source, workdir, title, config=cleaned, respect_quota=respect_quota)
         except ChatError as error:
             return 409, {"status": "unavailable", "message": str(error)}
         return 200, {"thread": asdict(thread)}
@@ -598,6 +600,11 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._json(200, self.app._chat_approvals(parse_qs(urlsplit(self.path).query)))
             elif path == "/api/fs/list":
                 self._json(200, self.app._fs_list(parse_qs(urlsplit(self.path).query)))
+            elif path == "/api/quota":
+                from .quota import snapshot as _quota_snapshot
+
+                data_dir = self.app.data_dir if hasattr(self.app, "data_dir") else None
+                self._json(200, {"quota": _quota_snapshot(data_dir) if data_dir else {}})
             elif path == "/api/skills":
                 self._json(200, self.app._skills_scan())
             elif path == "/api/update/status":
