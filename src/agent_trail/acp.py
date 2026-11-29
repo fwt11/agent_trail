@@ -59,9 +59,11 @@ class AcpClient:
         on_update: Callable[[dict], None],
         on_permission: Callable[[dict], dict],
         on_closed: Callable[[], None] | None = None,
+        env: dict[str, str] | None = None,
     ) -> None:
         self.command = command
         self.cwd = cwd
+        self.env = env
         self.on_update = on_update
         self.on_permission = on_permission
         self.on_closed = on_closed or (lambda: None)
@@ -100,6 +102,7 @@ class AcpClient:
                     encoding="utf-8",
                     errors="replace",
                     start_new_session=True,
+                    env=self.env,
                 )
             except OSError as error:
                 raise AcpError(f"failed to start agent: {error}") from error

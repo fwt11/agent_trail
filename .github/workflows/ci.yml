@@ -549,6 +549,105 @@ jobs:
               assert shutil.which("fakecli") is not None
               assert augment_process_path(extra_dirs=(str(fake_bin),)) == []  # 幂等
 
+          # 10) 会话交接：素材组装 + 派生线程 + 种子附件
+          from agent_trail.handoff import build_handoff
+          from agent_trail.adapters.zcode import ZCodeAdapter
+          with tempfile.TemporaryDirectory() as tmp:
+              data_dir = Path(tmp) / "data"
+              store = LocalStore(data_dir / "index.sqlite")
+              # zcode todo fixture
+              db = Path(tmp) / "db.sqlite"
+              conn = sqlite3.connect(str(db))
+              conn.execute("CREATE TABLE todo (session_id text, content text, status text, priority text, position integer)")
+              conn.execute("INSERT INTO todo VALUES ('zs', '继续写 presets.js', 'in_progress', 'high', 0)")
+              conn.commit(); conn.close()
+              zc = ZCodeAdapter(Path.home())
+              session = fake_session("zcode", "zs", str(db))
+              store.replace_source("zcode", [session], "fp", "2026-01-01T00:00:00+00:00")
+              result = build_handoff(store, [zc], session, "minimax-code")
+              assert "# 任务交接：" in result.brief and "继续写 presets.js" in result.brief, result.brief[:400]
+              assert "未完成的修改" in result.brief
+              # 正文走 codex rollout（其真实载体）验证 transcript 组装
+              from agent_trail.adapters.codex import CodexAdapter
+              rollout = Path(tmp) / "r.jsonl"
+              rollout.write_text('{"type":"response_item","timestamp":"2026-01-01T00:00:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"一半的工作记录"}]}}\n', encoding="utf-8")
+              cx_session = fake_session("codex", "cx1", str(rollout))
+              result2 = build_handoff(store, [CodexAdapter(Path.home())], cx_session, "minimax-code")
+              assert "一半的工作记录" in result2.transcript, result2.transcript[:300]
+              # handoff 端点 → 派生线程 + 种子附件
+              if os.name == "posix":
+                  bin_dir = Path(tmp) / "bin2"; bin_dir.mkdir()
+                  agent_file = bin_dir / "fake_mcode_acp.py"
+                  agent_file.write_text(
+                      "import json, sys\n"
+                      "def send(o):\n"
+                      "    sys.stdout.write(json.dumps(o) + chr(10)); sys.stdout.flush()\n"
+                      "for line in sys.stdin:\n"
+                      "    msg = json.loads(line); rid = msg.get('id'); method = msg.get('method'); params = msg.get('params') or {}\n"
+                      "    if method == 'initialize':\n"
+                      "        send({'jsonrpc': '2.0', 'id': rid, 'result': {'protocolVersion': 1, 'agentCapabilities': {}}})\n"
+                      "    elif method == 'session/new':\n"
+                      "        send({'jsonrpc': '2.0', 'id': rid, 'result': {'sessionId': 'sess_h', 'configOptions': []}})\n"
+                      "    elif method == 'session/prompt':\n"
+                      "        links = [b.get('name') for b in params.get('prompt', []) if b.get('type') == 'resource_link']\n"
+                      "        send({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': params['sessionId'], 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'links=%s' % links}}}})\n"
+                      "        send({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'end_turn'}})\n"
+                      "    else:\n"
+                      "        send({'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32601, 'message': 'nf'}})\n",
+                      encoding="utf-8")
+                  stub = bin_dir / "mcode"
+                  stub.write_text(
+                      "#!/bin/sh\n"
+                      "if [ \"$1\" != \"acp\" ]; then exit 0; fi\n"
+                      f"exec python3 \"{agent_file}\"\n",
+                      encoding="utf-8")
+                  stub.chmod(0o755)
+                  os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+              manager = ChatManager(store, default_adapters(Path.home()), uploads_dir=data_dir / "uploads")
+              created = manager.create_handoff_thread("zcode:zs", "minimax-code", str(tmp))
+              tid = created["thread"].id
+              assert created["thread"].parent_ref == "zcode:zs"
+              seed = store.thread_messages(tid)[0]
+              assert {a["name"] for a in seed.attachments} == {"handoff.md", "transcript.md"}
+              assert Path(seed.attachments[0]["path"]).is_file()
+              task_id = manager.start_turn(tid, "请开始交接")
+              turn = manager.subscribe(task_id)
+              deadline = time.time() + 15
+              while not turn.is_finished and time.time() < deadline:
+                  time.sleep(0.05)
+              texts = "".join(e.get("text", "") for e in turn.events if e.get("type") == "text")
+              assert "links=" in texts and "handoff.md" in texts and "transcript.md" in texts, texts
+              manager.close_all()
+              store.close()
+          print("handoff checks OK")
+
+          # 11) 技能：扫描/安装/移除（fake HOME）
+          from agent_trail import skills as _skills
+          with tempfile.TemporaryDirectory() as tmp:
+              home = Path(tmp)
+              src = home / "hub" / "demo"
+              src.mkdir(parents=True)
+              (src / "SKILL.md").write_text("---\nname: demo\ndescription: 测试技能\n---\nbody", encoding="utf-8")
+              result = _skills.install_skill(home, str(src), ["claude-code", "kimi-code"])
+              assert result["installed"] == ["claude-code", "kimi-code"]
+              link = home / ".claude" / "skills" / "demo"
+              assert link.is_symlink()
+              again = _skills.install_skill(home, str(src), ["claude-code"])
+              assert again["skipped"] == ["claude-code"]
+              matrix = _skills.scan_skills(home)
+              demo = next(s for s in matrix["skills"] if s["id"] == "demo")
+              assert demo["description"] == "测试技能" and demo["present"]["claude-code"]["kind"] == "symlink"
+              removed = _skills.remove_skill(home, "demo", ["claude-code", "minimax-code"])
+              assert removed["removed"] == ["claude-code"] and removed["skipped_entity"] == []
+              # 未知路径拒绝
+              try:
+                  _skills.install_skill(home, str(home / "elsewhere"), ["claude-code"])
+              except ValueError:
+                  pass
+              else:
+                  raise AssertionError("unknown skill path accepted")
+          print("skills checks OK")
+
           print("workbench unit checks OK on", sys.platform)
           PY
       - name: Smoke test in a fresh venv

@@ -49,6 +49,22 @@ class ChatError(Exception):
     """对外可读的聊天请求失败原因（HTTP 409/400 的 message）。"""
 
 
+def _user_env() -> dict[str, str]:
+    """子进程环境：继承当前环境 + 用户 shell 求值的 PATH。
+
+    npm 全局包启动器（mcode/codex 等）依赖 node 在 PATH——托盘/serve
+    进程的裸系统 PATH 跑不了它们；登录 shell 求值出的完整 PATH 注入
+    后，版本管理器管理的运行时全部就位。
+    """
+    from .adapters.chat_parsers import user_path_dirs
+
+    env = dict(os.environ)
+    dirs = user_path_dirs()
+    if dirs:
+        env["PATH"] = os.pathsep.join(dirs)
+    return env
+
+
 def _content_blocks(prompt: str, attachments: list[dict]) -> list[dict]:
     """构建 ACP session/prompt 内容块：文本 + 附件 resource_link。
 
@@ -141,7 +157,7 @@ class ChatManager:
             {
                 "source": source,
                 "executable": backend.executable,
-                "available": shutil.which(backend.executable) is not None,
+                "available": backend.resolve_executable() is not None,
                 "acp": backend.acp_command is not None,
             }
             for source, backend in CHAT_BACKENDS.items()
@@ -161,7 +177,7 @@ class ChatManager:
         backend = CHAT_BACKENDS.get(source)
         if backend is None:
             return
-        if shutil.which(backend.executable) is None:
+        if backend.resolve_executable() is None:
             return
         command = backend.resolve_acp_command()
         if command is None:
@@ -210,7 +226,7 @@ class ChatManager:
         backend = CHAT_BACKENDS.get(source)
         if backend is None:
             raise ChatError("chat unsupported for source")
-        if shutil.which(backend.executable) is None:
+        if backend.resolve_executable() is None:
             raise ChatError("executable not found")
         directory = Path(workdir).expanduser() if workdir else Path.home()
         if not directory.is_dir():
@@ -227,6 +243,93 @@ class ChatManager:
         )
         self.store.create_thread(thread)
         return thread
+
+    def create_handoff_thread(
+        self,
+        source_session: str,
+        target_source: str,
+        workdir: str | None,
+    ) -> dict:
+        """从源会话/线程生成交接文档并派生目标 agent 的新线程。
+
+        parent_ref 溯源；简报与全量记录落盘为新线程的 chat_uploads；
+        种子用户消息（带 resource_link 附件）入库但不自动发送。
+        """
+        from .handoff import build_handoff, build_handoff_from_thread
+
+        backend = CHAT_BACKENDS.get(target_source)
+        if backend is None:
+            raise ChatError("chat unsupported for target source")
+        if backend.resolve_executable() is None:
+            raise ChatError(f"{backend.executable} not found")
+
+        parent_ref: str | None = None
+        result = None
+        session = None
+        if source_session and ":" in source_session:
+            source, session_id = source_session.split(":", 1)
+            if source == "__thread__":
+                thread = self.store.get_thread(session_id)
+                if thread is None:
+                    raise ChatError("thread not found")
+                parent_ref = f"{thread.source}:{thread.id}"
+                workdir = workdir or thread.workdir
+                result = build_handoff_from_thread(self.store, thread, target_source)
+            else:
+                session = self.store.get_session(source, session_id)
+                if session is None:
+                    raise ChatError("session not found")
+                parent_ref = f"{source}:{session_id}"
+                workdir = workdir or session.workdir
+                adapter = next((item for item in self.adapters if item.source == source), None)
+                result = build_handoff(self.store, [item for item in self.adapters], session, target_source)
+        else:
+            raise ChatError("invalid source session")
+
+        directory = Path(workdir).expanduser() if workdir else Path.home()
+        if not directory.is_dir():
+            raise ChatError("workdir does not exist")
+
+        if session is not None:
+            base_title = session.title or f"{session.source} 会话 {session.session_id[:12]}"
+        else:
+            base_title = f"线程 {thread_title or ''}".strip() or "对话线程"
+        title = f"[交接] {base_title}"
+        now = utc_now()
+        thread = ChatThread(
+            id=uuid.uuid4().hex,
+            source=target_source,
+            title=title[:TITLE_MAX_CHARS],
+            workdir=str(directory),
+            created_at=now,
+            updated_at=now,
+            parent_ref=parent_ref,
+        )
+        self.store.create_thread(thread)
+
+        uploads = (self.uploads_dir or Path.home() / ".agent-trail" / "chat_uploads") / thread.id
+        uploads.mkdir(parents=True, exist_ok=True)
+        brief_path = uploads / "handoff.md"
+        transcript_path = uploads / "transcript.md"
+        brief_path.write_text(result.brief, encoding="utf-8")
+        transcript_path.write_text(result.transcript, encoding="utf-8")
+
+        prompt = (
+            "这是一个从其他 agent 交接过来的任务。请先阅读附件 handoff.md（交接简报）"
+            "了解任务背景与待办，需要细节时阅读 transcript.md（全量对话记录）。"
+            "然后检查工作区当前状态，按待办继续推进。"
+        )
+        attachments = [
+            {"kind": "upload", "name": "handoff.md", "path": str(brief_path), "mime": "text/markdown"},
+            {"kind": "upload", "name": "transcript.md", "path": str(transcript_path), "mime": "text/markdown"},
+        ]
+        self.store.append_chat_message(thread.id, "user", prompt, utc_now(), attachments=attachments)
+        return {
+            "thread": thread,
+            "stats": result.stats,
+            "brief_path": str(brief_path),
+            "transcript_path": str(transcript_path),
+        }
 
     def set_thread_settings(self, thread_id: str, values: dict[str, str]) -> None:
         thread = self.store.get_thread(thread_id)
@@ -254,9 +357,9 @@ class ChatManager:
         backend = CHAT_BACKENDS.get(thread.source)
         if backend is None:
             raise ChatError("chat unsupported for source")
-        executable = shutil.which(backend.executable)
+        executable = backend.resolve_executable()
         if executable is None:
-            raise ChatError(f"{backend.executable} not found in PATH")
+            raise ChatError(f"{backend.executable} not found")
         prompt = prompt.strip()
         if not prompt and not attachments:
             raise ChatError("empty prompt")
@@ -279,6 +382,20 @@ class ChatManager:
                 "path": str(path_obj),
                 "mime": str(att.get("mime") or ""),
             })
+        # 交接线程：第一个回合自动并入种子消息的交接文档附件。
+        if thread.parent_ref:
+            existing = self.store.thread_messages(thread_id)
+            seed = next((m for m in existing if m.role == "user" and m.attachments), None)
+            if seed is not None:
+                for att in seed.attachments:
+                    if att.get("path") and Path(att["path"]).is_file():
+                        if not any(item["path"] == att["path"] for item in normalized):
+                            normalized.append({
+                                "kind": att.get("kind") or "upload",
+                                "name": str(att.get("name") or "")[:200],
+                                "path": att["path"],
+                                "mime": str(att.get("mime") or ""),
+                            })
         if len(normalized) > 8:
             raise ChatError("too many attachments")
         self.store.append_chat_message(
@@ -386,8 +503,15 @@ class ChatManager:
                 self._bind_client(thread, client)
                 return client
             client.close()  # 工作目录不同：预建会话作废，按线程目录重建
+        resolved_command = list(acp_command)
+        if not shutil.which(resolved_command[0]):
+            backend = CHAT_BACKENDS.get(thread.source)
+            resolved = backend.resolve_executable() if backend else None
+            if resolved:
+                resolved_command[0] = resolved
         client = AcpClient(
-            command=list(acp_command),
+            command=resolved_command,
+            env=_user_env(),
             cwd=thread.workdir,
             on_update=lambda update, thread_id=thread.id: self._handle_acp_update(thread_id, update),
             on_permission=lambda params, thread_id=thread.id: self._handle_acp_permission(thread_id, params),
@@ -667,6 +791,9 @@ class _ChatTask(_TurnBase, threading.Thread):
         argv = self.backend.build_argv(self.thread.session_ref)
         if self.backend.prompt_via == "argv":
             argv.append(prompt)
+        if self.executable and not shutil.which(self.backend.executable):
+            # PATH 里没有该 CLI（托盘场景）：用候选目录探测到的绝对路径启动。
+            argv[0] = self.executable
         try:
             self._process = subprocess.Popen(
                 argv,
@@ -678,6 +805,7 @@ class _ChatTask(_TurnBase, threading.Thread):
                 encoding="utf-8",
                 errors="replace",
                 start_new_session=True,  # POSIX：独立进程组便于整组终止；Windows 忽略
+                env=_user_env(),
             )
         except OSError as error:
             self._persist_assistant(f"failed to start {self.backend.executable}: {error}")

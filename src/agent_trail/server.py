@@ -146,6 +146,62 @@ class LocalServer:
             )
         return {"available": True, "fts": self.store.fts_available, "hits": records}
 
+    def _skills_scan(self) -> dict[str, Any]:
+        from . import skills as _skills
+
+        return _skills.scan_skills(Path.home())
+
+    def _skills_install(self, payload: Any) -> tuple[int, dict[str, Any]]:
+        from . import skills as _skills
+
+        if not isinstance(payload, dict):
+            raise ValueError("invalid request")
+        skill_path = payload.get("skill_path")
+        agents = payload.get("agents")
+        if not isinstance(skill_path, str) or not skill_path or len(skill_path) > 1024:
+            raise ValueError("invalid skill_path")
+        if not isinstance(agents, list) or not agents or len(agents) > 8:
+            raise ValueError("invalid agents")
+        scanned = _skills.scan_skills(Path.home())
+        known = {skill["hub_path"] for skill in scanned["skills"] if skill["hub_path"]}
+        known.update(
+            entry["path"]
+            for skill in scanned["skills"]
+            for entry in skill["present"].values()
+        )
+        resolved = str(Path(skill_path).resolve())
+        if resolved not in {str(Path(item).resolve()) for item in known}:
+            raise ValueError("unknown skill path")
+        cleaned = [item for item in agents if isinstance(item, str) and item in _skills.AGENT_SKILL_DIRS]
+        if not cleaned:
+            raise ValueError("invalid agents")
+        try:
+            result = _skills.install_skill(Path.home(), resolved, cleaned)
+        except OSError as error:
+            return 409, {"status": "unavailable", "message": str(error)}
+        return 200, {**result, "skills": self.app._skills_scan()["skills"]}
+
+    def _skills_remove(self, payload: Any) -> tuple[int, dict[str, Any]]:
+        from . import skills as _skills
+
+        if not isinstance(payload, dict):
+            raise ValueError("invalid request")
+        skill_name = payload.get("skill_name")
+        agents = payload.get("agents")
+        confirm_entity = bool(payload.get("confirm_entity"))
+        if not isinstance(skill_name, str) or not skill_name or len(skill_name) > 120:
+            raise ValueError("invalid skill_name")
+        if not isinstance(agents, list) or not agents or len(agents) > 8:
+            raise ValueError("invalid agents")
+        cleaned = [item for item in agents if isinstance(item, str) and item in _skills.AGENT_SKILL_DIRS]
+        if not cleaned:
+            raise ValueError("invalid agents")
+        try:
+            result = _skills.remove_skill(Path.home(), skill_name, cleaned, confirm_entity=confirm_entity)
+        except OSError as error:
+            return 409, {"status": "unavailable", "message": str(error)}
+        return 200, {**result, "skills": self.app._skills_scan()["skills"]}
+
     def _update_status(self) -> dict[str, Any]:
         """托盘每日检查后的缓存结果（serve 自身不外呼 PyPI）。"""
         from . import update as _update
@@ -328,6 +384,33 @@ class LocalServer:
             # 无缓存：后台预建会话（选 agent 即取配置），前端稍后重取。
             self.chat.prefetch_session(source)
         return {"configOptions": options}
+
+    def _chat_handoff(self, payload: Any) -> tuple[int, dict[str, Any]]:
+        if self.chat is None:
+            return 409, {"status": "unavailable", "message": "chat disabled"}
+        if not isinstance(payload, dict):
+            raise ValueError("invalid request")
+        source_session = payload.get("source_session")
+        if not isinstance(source_session, str) or not source_session or len(source_session) > 1100:
+            raise ValueError("invalid source_session")
+        target_source = payload.get("target_source")
+        if not isinstance(target_source, str) or not target_source or len(target_source) > 100:
+            raise ValueError("invalid target_source")
+        workdir = payload.get("workdir")
+        if workdir is not None and (not isinstance(workdir, str) or len(workdir) > 1000):
+            raise ValueError("invalid workdir")
+        try:
+            created = self.chat.create_handoff_thread(source_session, target_source, workdir)
+        except ChatError as error:
+            return 409, {"status": "unavailable", "message": str(error)}
+        from dataclasses import asdict as _asdict
+
+        return 200, {
+            "thread": _asdict(created["thread"]),
+            "stats": created["stats"],
+            "brief_path": created["brief_path"],
+            "transcript_path": created["transcript_path"],
+        }
 
     def _chat_settings(self, payload: Any) -> tuple[int, dict[str, Any]]:
         if self.chat is None:
@@ -514,6 +597,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._json(200, self.app._chat_approvals(parse_qs(urlsplit(self.path).query)))
             elif path == "/api/fs/list":
                 self._json(200, self.app._fs_list(parse_qs(urlsplit(self.path).query)))
+            elif path == "/api/skills":
+                self._json(200, self.app._skills_scan())
             elif path == "/api/update/status":
                 self._json(200, self.app._update_status())
             elif path == "/api/chat/file":
@@ -555,12 +640,19 @@ class _RequestHandler(BaseHTTPRequestHandler):
         elif path == "/api/update/check":
             # 无 body 的显式检查动作（绕过 24h 缓存）。
             self._json(200, self.app._update_check())
-        elif path in ("/api/chat/new", "/api/chat/cancel", "/api/chat/settings", "/api/chat/approvals/decision"):
+        elif path in ("/api/skills/install", "/api/skills/remove"):
+            handlers = {
+                "/api/skills/install": self.app._skills_install,
+                "/api/skills/remove": self.app._skills_remove,
+            }
+            self._post_json(path, handlers[path], CHAT_BODY_MAX)
+        elif path in ("/api/chat/new", "/api/chat/cancel", "/api/chat/settings", "/api/chat/approvals/decision", "/api/chat/handoff"):
             handlers = {
                 "/api/chat/new": self.app._chat_new,
                 "/api/chat/cancel": self.app._chat_cancel,
                 "/api/chat/settings": self.app._chat_settings,
                 "/api/chat/approvals/decision": self.app._chat_approval_decision,
+                "/api/chat/handoff": self.app._chat_handoff,
             }
             self._post_json(path, handlers[path], CHAT_BODY_MAX)
         elif path == "/api/chat/send":

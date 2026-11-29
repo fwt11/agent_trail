@@ -920,3 +920,59 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 /* 未安装 agent 的置灰 pill */
 .agent-pill:disabled { opacity: .45; cursor: not-allowed; }
 .agent-pill.is-unavailable .tool-mark { filter: grayscale(1); }
+
+/* ---- 会话交接 ---- */
+.handoff-dialog {
+  width: min(520px, calc(100vw - 32px));
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--forest);
+  border-radius: 4px;
+  color: var(--ink);
+  background: var(--card);
+  box-shadow: 0 30px 100px rgba(23, 38, 33, .25);
+}
+.handoff-dialog::backdrop { background: rgba(23, 38, 33, .48); backdrop-filter: blur(3px); }
+.handoff-desc { margin: 12px 0 16px; color: var(--muted); font-size: 12px; }
+#handoff-agents { justify-content: flex-start; margin-bottom: 18px; }
+#handoff-create { width: 100%; }
+
+/* ---- 技能矩阵视图 ---- */
+.shell-skills { width: min(1200px, 94vw); margin: 0 auto; padding: 30px 0 60px; }
+.skills-header { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 18px; }
+.skills-header h2 { margin: 0; font-family: var(--font-display); font-size: 24px; }
+.skills-hub { margin: 6px 0 0; color: var(--muted); font-family: var(--font-mono); font-size: 11px; }
+.skills-table { border: 1px solid var(--line); border-radius: 4px; background: var(--card); overflow-x: auto; }
+.skills-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.8fr) repeat(6, minmax(88px, 1fr)) 110px;
+  min-width: 960px;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+.skills-row:last-child { border-bottom: 0; }
+.skills-row:not(.skills-head):hover { background: var(--paper-deep); }
+.skills-head { background: var(--paper-deep); font-size: 11px; font-weight: 650; color: var(--muted); letter-spacing: .5px; }
+.skills-cell { padding: 9px 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+.skill-hub-tag { flex: none; }
+.skill-name { display: flex; align-items: center; gap: 8px; color: var(--ink); font-weight: 650; text-align: left; }
+.skill-expand { border: 0; background: none; cursor: pointer; }
+.skill-hub-tag {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid #cdd5ca;
+  border-radius: 999px;
+  background: #edf0e8;
+  color: var(--forest);
+  font-size: 9.5px;
+  font-weight: 650;
+}
+.skill-hub-tag.is-loose { border-color: #d8b26a; background: #f7eed9; color: #5c451f; }
+.skill-presence { text-align: center; font-family: var(--font-mono); font-size: 13px; }
+.skill-presence.is-symlink { color: var(--forest); }
+.skill-presence.is-entity { color: #ad8542; }
+.skill-presence.is-missing { color: #b9bfb4; }
+.skill-presence .skill-install { padding: 2px 6px; font-size: 11px; }
+.skill-actions { text-align: right; }
+.skill-remove { font-size: 11px; }
+.skills-empty { margin: 16px; color: var(--muted); font-size: 12px; }

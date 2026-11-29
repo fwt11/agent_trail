@@ -11,11 +11,140 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
-from dataclasses import dataclass
+import subprocess
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable
 
 from ..models import ChatEvent
+
+
+def _user_shell_path_dirs() -> list[str]:
+    """从用户 shell 配置解析 PATH 声明（桌面会话拿不到用户 PATH 的兜底）。
+
+    版本管理器（mise/asdf/nvm/volta…）无论怎么变，最终都把自己的 bin
+    目录写进 ~/.zshrc / ~/.bashrc / ~/.profile 的 PATH——读配置即可，
+    不穷举管理器私有目录。只提取赋值/追加行，绝不执行任何配置内容。
+    """
+    home = Path.home()
+    fragments: list[str] = []
+    for rc_name in (".zshrc", ".bashrc", ".profile", ".bash_profile"):
+        rc = home / rc_name
+        if not rc.is_file():
+            continue
+        try:
+            content = rc.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in content.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                continue
+            match = re.match(r"^(?:export\s+)?PATH=(?:\"|')?(.+?)(?:\"|')?$", stripped)
+            if not match:
+                continue
+            value = match.group(1)
+            # 处理 $PATH / ${PATH} 前后缀与 ~ 展开
+            value = value.replace("${PATH}", "\x00").replace("$PATH", "\x00")
+            for part in value.split(":"):
+                part = part.strip().strip('"').strip("'")
+                if not part or part == "\x00":
+                    continue  # 原 PATH 的位置由当前进程 PATH 顶上
+                expanded = os.path.expanduser(os.path.expandvars(part))
+                if expanded:
+                    fragments.append(expanded)
+    return fragments
+
+
+_SHELL_PATH_CACHE: list[str] | None = None
+_SHELL_PATH_LOCK = threading.Lock()
+
+
+def user_path_dirs() -> list[str]:
+    """获取"用户眼中的 PATH"目录序列（探测的权威来源）。
+
+    桌面会话启动的托盘/serve 进程只有系统 PATH；用户的真实 PATH 由
+    shell 配置动态构造（mise activate 等在交互 shell 里展开），静态
+    读取拿不全。因此：
+    1. 当前进程 PATH（serve 从 shell 启动的场景直接命中）
+    2. 登录交互 shell 的 `env` 输出（一次 ~0.5s，进程内缓存；activate
+       /hook 全部生效，版本管理器的权威真相源）
+    3. shell 配置里的静态 PATH 声明（shell 求值失败时的兜底）
+    绝不执行配置内容之外的东西；探测带超时，失败静默降级。
+    """
+    global _SHELL_PATH_CACHE
+    home = Path.home()
+    dirs: list[str] = []
+    for segment in os.environ.get("PATH", "").split(os.pathsep):
+        if segment and segment not in dirs:
+            dirs.append(segment)
+    with _SHELL_PATH_LOCK:
+        if _SHELL_PATH_CACHE is None:
+            shell = os.environ.get("SHELL")
+            if not shell:
+                # env -i 启动的进程没有 SHELL：从用户数据库取登录 shell。
+                try:
+                    import pwd
+
+                    shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/bash"
+                except (ImportError, KeyError):
+                    shell = "/bin/bash"
+            evaluated: list[str] = []
+            try:
+                result = subprocess.run(
+                    [shell, "-l", "-i", "-c", "env"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if result.returncode == 0:
+                    for line in result.stdout.splitlines():
+                        if line.startswith("PATH="):
+                            evaluated = [
+                                segment.strip()
+                                for segment in line[5:].split(os.pathsep)
+                                if segment.strip()
+                            ]
+                            break
+            except (OSError, subprocess.TimeoutExpired):
+                pass  # shell 求值失败：降级到静态解析
+            _SHELL_PATH_CACHE = evaluated
+        for segment in _SHELL_PATH_CACHE:
+            if segment not in dirs:
+                dirs.append(segment)
+    for segment in _user_shell_path_dirs():
+        if segment not in dirs:
+            dirs.append(segment)
+    dirs.extend([
+        str(home / ".local" / "bin"),
+        str(home / ".cargo" / "bin"),
+        str(home / ".npm-global" / "bin"),
+    ])
+    return dirs
+
+
+def resolve_executable(name: str, extra_dirs: tuple[str, ...] = ()) -> str | None:
+    """定位可执行文件：进程 PATH → 登录 shell 求值 PATH → 配置声明 → 固定目录。
+
+    命中即在"用户眼中的环境"里可运行——npm 全局包依赖的 node 等同链
+    目录随 shell 求值的 PATH 一并就位。返回绝对路径（不经 shell）。
+    """
+    search_dirs = user_path_dirs()
+    search_dirs.extend(extra_dirs)
+    for directory in search_dirs:
+        candidate = Path(directory) / name
+        try:
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+        except OSError:
+            continue
+    return None
 
 
 @dataclass(frozen=True)
@@ -41,6 +170,11 @@ class ChatBackend:
     prompt_via: str = "stdin"
     acp_command: tuple[str, ...] | None = None
     acp_command_builder: Callable[[], tuple[str, ...] | None] | None = None
+    # PATH 之外的可能安装目录（桌面会话进程只有系统 PATH）
+    extra_dirs: tuple[str, ...] = field(default_factory=tuple)
+
+    def resolve_executable(self) -> str | None:
+        return resolve_executable(self.executable, self.extra_dirs)
 
     def resolve_acp_command(self) -> tuple[str, ...] | None:
         if self.acp_command_builder is not None:
@@ -250,6 +384,11 @@ def _opencode_chat_backend() -> ChatBackend:
         build_argv=_opencode_argv,
         create_parser=_stateless(_opencode_parse),
         prompt_via="argv",
+        extra_dirs=(
+            str(Path.home() / ".local" / "share" / "opencode" / "bin"),
+            "/opt/OpenCode/resources",
+            str(Path("/usr/local/bin")),
+        ),
         # `opencode acp`：官方 ACP 服务（agentclientprotocol.com registry
         # 确认，v2.4.2 起原生支持）。
         acp_command=("opencode", "acp"),
@@ -331,6 +470,7 @@ def _kimi_chat_backend() -> ChatBackend:
         build_argv=_kimi_argv,
         create_parser=_stateless(_kimi_parse),
         prompt_via="argv",
+        extra_dirs=(str(Path.home() / ".kimi-code" / "bin"),),
         # `kimi acp`：官方 ACP 服务（真机 2026-11-28 全能力实证——真流式/
         # 思考流/工具步骤/模型与思考强度与模式 set_config_option/恢复）。
         acp_command=("kimi", "acp"),

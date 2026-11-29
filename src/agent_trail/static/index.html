@@ -20,6 +20,7 @@
       <nav id="view-tabs" class="view-tabs" role="tablist" aria-label="视图" data-i18n-attr="aria-label:view.aria">
         <button type="button" class="view-tab" data-view="timeline" role="tab" aria-selected="false" data-i18n="view.timeline">时间线</button>
         <button type="button" class="view-tab is-active" data-view="chat" role="tab" aria-selected="true" data-i18n="view.chat">对话</button>
+        <button type="button" class="view-tab" data-view="skills" role="tab" aria-selected="false" data-i18n="view.skills">技能</button>
       </nav>
       <span class="local-label"><span class="status-dot"></span><span data-i18n="header.local_badge">本地运行 · 元数据索引</span></span>
       <span id="last-scan" class="last-scan" data-i18n="status.not_scanned">尚未扫描</span>
@@ -169,6 +170,31 @@
     </section>
   </main>
 
+  <main class="shell shell-skills" id="view-skills" hidden>
+    <section class="skills-area" aria-labelledby="skills-heading">
+      <header class="skills-header">
+        <div>
+          <p class="eyebrow">SKILLS</p>
+          <h2 id="skills-heading" data-i18n="skills.heading">技能统一管理</h2>
+          <p id="skills-hub" class="skills-hub"></p>
+        </div>
+        <div class="result-meta"><strong id="skills-count">—</strong><span data-i18n="skills.count_suffix">个技能</span></div>
+      </header>
+      <div id="skills-loading" class="loading" role="status"><p data-i18n="skills.loading">正在扫描技能目录…</p></div>
+      <div id="skills-table" class="skills-table"></div>
+    </section>
+  </main>
+
+  <dialog id="handoff-dialog" class="handoff-dialog" aria-labelledby="handoff-title">
+    <div class="dialog-topline">
+      <h3 id="handoff-title" class="section-title" data-i18n="handoff.title">交接给其他 Agent</h3>
+      <button id="handoff-close" class="text-button" type="button" data-i18n="dialog.close">关闭</button>
+    </div>
+    <p class="handoff-desc" data-i18n="handoff.desc">生成简报与全量对话记录，派生一个新线程，由目标 agent 接管继续。</p>
+    <div id="handoff-agents" class="agent-pills" role="group" data-i18n-attr="aria-label:chat.agent"></div>
+    <button id="handoff-create" class="button button-accent" type="button" data-i18n="handoff.create">创建交接线程</button>
+  </dialog>
+
   <dialog id="fs-dialog" class="fs-dialog" aria-labelledby="fs-title">
     <div class="dialog-topline">
       <h3 id="fs-title" class="section-title" data-i18n="fs.pick_title">选择工作目录</h3>
@@ -206,6 +232,7 @@
     <div id="detail-warning" class="notice" hidden></div>
     <div class="resume-area">
       <button id="resume-button" class="button button-accent" type="button" data-i18n="resume.button">回到原会话继续</button>
+      <button id="handoff-button" class="button button-dark" type="button" data-i18n="handoff.button">交接给其他 Agent →</button>
       <p id="resume-reason"></p>
     </div>
     <section class="messages-area">

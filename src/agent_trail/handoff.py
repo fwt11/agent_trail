@@ -1,0 +1,305 @@
+"""跨 Agent 会话交接：从源会话素材生成分层交接文档。
+
+交付形态（用户确认的"分层交付"）：
+- handoff.md：机械拼接简报（任务背景 / 最近对话摘录 / 待办 / 记忆与
+  计划文件清单 / 交接指引）——目标 agent 先读这份快速上手
+- transcript.md：全量对话记录导出——需要细节时通读，保真无损失
+
+生成完全不走模型（额度用尽的源 agent 也能交接）：素材来自本地落盘
+文件（content 缓存 / 各家事件流 / todo 表 / 项目记忆文件）。简报头部
+标注素材截止时间；交接指引提醒工作区可能存在未完成修改。
+
+待办资产按来源读取：zcode = db.sqlite todo 表；opencode =
+storage/todo/<sid>.json；其余来源无持久化待办（如实省略）。
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+
+from contextlib import closing
+
+from .adapters.base import BaseAdapter
+from .adapters.sqlite_utils import connect_readonly
+from .models import ActivitySession
+from .store import LocalStore
+
+RECENT_MESSAGES = 30
+MAX_MESSAGE_CHARS = 2000
+MAX_BRIEF_CHARS = 60000
+
+# 项目级记忆/计划文件（agent 自会读取，交接只列清单）
+MEMORY_FILES = ("CLAUDE.md", "AGENTS.md", "KIMI.md")
+PLAN_GLOBS = (".zcode/plans/*.md",)
+
+
+@dataclass
+class HandoffResult:
+    brief: str
+    transcript: str
+    stats: dict = field(default_factory=dict)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _fmt_time(value: str | None) -> str:
+    if not value:
+        return "未知"
+    return value.replace("T", " ")[:19]
+
+
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "…[截断]"
+
+
+# ---- 待办资产（按来源） ----
+
+
+def _todos_zcode(adapter: BaseAdapter, session: ActivitySession) -> list[dict]:
+    # 待办跟随会话的 source_locator（真实数据是 CLI 库；测试 fixture 可指向
+    # 独立库）。locator 不是 zcode 库或无 todo 表时诚实返回空。
+    candidates = []
+    if session.source_locator:
+        candidates.append(session.source_locator)
+    database = getattr(adapter, "cli_path", None)
+    if database is not None:
+        candidates.append(str(database))
+    for candidate in candidates:
+        path = Path(candidate)
+        if not path.is_file():
+            continue
+        try:
+            with closing(connect_readonly(path)) as connection:
+                rows = connection.execute(
+                    "SELECT content, status, priority FROM todo WHERE session_id=? ORDER BY position",
+                    (session.session_id,),
+                ).fetchall()
+            return [{"content": row[0], "status": row[1], "priority": row[2]} for row in rows]
+        except sqlite3.Error:
+            continue
+    return []
+
+
+def _todos_opencode(adapter: BaseAdapter, session_id: str) -> list[dict]:
+    todo_path = adapter.root / "storage" / "todo" / f"{session_id}.json"
+    if not todo_path.is_file():
+        return []
+    try:
+        data = json.loads(todo_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [
+        {"content": item.get("content"), "status": item.get("status"), "priority": item.get("priority")}
+        for item in data
+        if isinstance(item, dict) and item.get("content")
+    ]
+
+
+def _todos(source: str, adapter: BaseAdapter, session: ActivitySession) -> list[dict]:
+    if source == "zcode":
+        return _todos_zcode(adapter, session)
+    if source == "opencode":
+        return _todos_opencode(adapter, session.session_id)
+    return []
+
+
+# ---- 记忆与计划文件 ----
+
+
+def _memory_files(workdir: str) -> list[str]:
+    base = Path(workdir).expanduser()
+    if not base.is_dir():
+        return []
+    found: list[str] = []
+    for name in MEMORY_FILES:
+        candidate = base / name
+        if candidate.is_file():
+            found.append(str(candidate))
+    for pattern in PLAN_GLOBS:
+        for path in sorted(base.glob(pattern)):
+            if path.is_file():
+                found.append(str(path))
+    return found
+
+
+# ---- 素材收集 ----
+
+
+def _collect_messages(
+    store: LocalStore, adapter: BaseAdapter | None, session: ActivitySession
+) -> list[dict]:
+    """优先 content 缓存，未缓存回退 read_messages 并写回缓存。"""
+    cached = store.list_messages(session.source, session.session_id)
+    if cached:
+        return [{"role": m.role, "text": m.text, "timestamp": m.timestamp} for m in cached]
+    if adapter is None:
+        return []
+    content = adapter.read_messages(session)
+    if content is None:
+        return []
+    return [{"role": m.role, "text": m.text, "timestamp": m.timestamp} for m in content.messages]
+
+
+def _format_transcript(messages: list[dict]) -> str:
+    lines = ["# 会话全量记录", ""]
+    for message in messages:
+        role_label = {"user": "用户", "assistant": "助手"}.get(message["role"], message["role"])
+        stamp = _fmt_time(message.get("timestamp"))
+        lines.append(f"## [{role_label}] {stamp}")
+        lines.append("")
+        lines.append(_clip(message["text"], MAX_MESSAGE_CHARS * 2))
+        lines.append("")
+    return "\n".join(lines)
+
+
+def build_handoff(
+    store: LocalStore,
+    adapters: list[BaseAdapter],
+    session: ActivitySession,
+    target_source: str,
+    thread_title: str | None = None,
+) -> HandoffResult:
+    """生成简报 + 全量记录（纯本地素材，零模型调用）。"""
+    adapter = next((item for item in adapters if item.source == session.source), None)
+    messages = _collect_messages(store, adapter, session)
+    todos = _todos(session.source, adapter, session) if adapter is not None else []
+    memory = _memory_files(session.workdir)
+
+    transcript = _format_transcript(messages) if messages else "# 会话全量记录\n\n（该来源暂无可解析的正文记录。）\n"
+
+    title = session.title or thread_title or "未命名任务"
+    now = _utc_now()
+    last_activity = _fmt_time(session.updated_at)
+
+    brief_lines = [
+        f"# 任务交接：{title}",
+        "",
+        f"- 来源：{session.source}（会话 {session.session_id}）",
+        f"- 目标 agent：{target_source}",
+        f"- 工作目录：`{session.workdir}`",
+        f"- 素材截止：{_fmt_time(now)}（来源会话最后活动 {last_activity}）",
+        "",
+        "> 交接说明：本简报与《会话全量记录》附件均由本地代码从源 agent 的落盘记录",
+        "> 机械生成，未经模型总结。工作区可能存在**未完成的修改**，建议接管后先查看",
+        "> 当前文件状态再继续。记忆与计划文件请按清单自行阅读。",
+        "",
+        "## 最近对话（末尾部分）",
+        "",
+    ]
+    recent = messages[-RECENT_MESSAGES:]
+    if recent:
+        for message in recent:
+            role_label = {"user": "用户", "assistant": "助手"}.get(message["role"], message["role"])
+            brief_lines.append(f"**[{role_label}]** {_clip(message['text'], MAX_MESSAGE_CHARS)}")
+            brief_lines.append("")
+    else:
+        brief_lines.append("（该来源暂无可解析的正文记录，请直接阅读工作区与全量记录附件。）")
+        brief_lines.append("")
+
+    brief_lines.append("## 待办")
+    brief_lines.append("")
+    if todos:
+        for todo in todos:
+            brief_lines.append(
+                f"- [{todo.get('status') or '?'}] {todo['content']}（优先级：{todo.get('priority') or '?'}）"
+            )
+    else:
+        brief_lines.append("（该来源无持久化待办记录。）")
+    brief_lines.append("")
+
+    brief_lines.append("## 记忆与计划文件（请自行阅读）")
+    brief_lines.append("")
+    if memory:
+        for path in memory:
+            brief_lines.append(f"- `{path}`")
+    else:
+        brief_lines.append("（工作目录下未发现 CLAUDE.md / AGENTS.md / 计划文件。）")
+    brief_lines.append("")
+
+    brief_lines.append("## 交接指引")
+    brief_lines.append("")
+    brief_lines.append("1. 先读本简报，再按需阅读《会话全量记录》附件获取细节。")
+    brief_lines.append("2. 查看工作目录当前状态（git status / 未保存改动），确认上次进度。")
+    brief_lines.append("3. 阅读上方清单中的记忆与计划文件，遵循既有约定。")
+    brief_lines.append("4. 按待办清单继续推进；完成后更新待办状态。")
+
+    brief = "\n".join(brief_lines)
+    if len(brief) > MAX_BRIEF_CHARS:
+        brief = brief[:MAX_BRIEF_CHARS] + "\n…[简报超长已截断，完整内容见全量记录附件]"
+
+    stats = {
+        "messages": len(messages),
+        "todos": len(todos),
+        "memory_files": len(memory),
+        "brief_chars": len(brief),
+        "transcript_chars": len(transcript),
+        "as_of": now,
+    }
+    return HandoffResult(brief=brief, transcript=transcript, stats=stats)
+
+
+def build_handoff_from_thread(
+    store: LocalStore,
+    thread,
+    target_source: str,
+) -> HandoffResult:
+    """从应用内聊天线程生成交接（消息在 chat_messages 表）。"""
+    messages = [
+        {"role": m.role, "text": m.text, "timestamp": m.created_at}
+        for m in store.thread_messages(thread.id)
+    ]
+    memory = _memory_files(thread.workdir)
+    transcript = _format_transcript(messages) if messages else "# 会话全量记录\n\n（线程内暂无消息。）\n"
+    title = thread.title or "未命名任务"
+    now = _utc_now()
+
+    brief_lines = [
+        f"# 任务交接：{title}",
+        "",
+        f"- 来源：应用内对话线程（agent：{thread.source}）",
+        f"- 目标 agent：{target_source}",
+        f"- 工作目录：`{thread.workdir}`",
+        f"- 素材截止：{_fmt_time(now)}",
+        "",
+        "> 交接说明：本简报与《会话全量记录》附件由本地代码从线程历史机械生成。",
+        "> 工作区可能存在未完成的修改，建议先查看当前状态再继续。",
+        "",
+        "## 对话记录（全部）",
+        "",
+    ]
+    for message in messages:
+        role_label = {"user": "用户", "assistant": "助手"}.get(message["role"], message["role"])
+        brief_lines.append(f"**[{role_label}]** {_clip(message['text'], MAX_MESSAGE_CHARS)}")
+        brief_lines.append("")
+    if not messages:
+        brief_lines.append("（线程内暂无消息。）")
+        brief_lines.append("")
+
+    brief_lines.append("## 记忆与计划文件（请自行阅读）")
+    brief_lines.append("")
+    if memory:
+        for path in memory:
+            brief_lines.append(f"- `{path}`")
+    else:
+        brief_lines.append("（工作目录下未发现记忆/计划文件。）")
+
+    brief = "\n".join(brief_lines)[:MAX_BRIEF_CHARS]
+    stats = {
+        "messages": len(messages),
+        "todos": 0,
+        "memory_files": len(memory),
+        "brief_chars": len(brief),
+        "transcript_chars": len(transcript),
+        "as_of": now,
+    }
+    return HandoffResult(brief=brief, transcript=transcript, stats=stats)

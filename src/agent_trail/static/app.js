@@ -280,6 +280,124 @@ async function loadTimeline({ quiet = false } = {}) {
   }
 }
 
+// ---- 技能统一管理（矩阵视图）----
+
+async function loadSkills() {
+  const loading = document.getElementById("skills-loading");
+  const table = document.getElementById("skills-table");
+  if (!table) return;
+  loading.hidden = false;
+  let result;
+  try {
+    result = await api("/api/skills");
+  } catch (error) {
+    loading.hidden = true;
+    table.replaceChildren(element("p", "skills-empty", t("skills.load_failed")));
+    return;
+  }
+  loading.hidden = true;
+  document.getElementById("skills-hub").textContent = `${t("skills.hub")}: ${result.hub}`;
+  document.getElementById("skills-count").textContent = result.skills.length;
+  table.replaceChildren();
+  const header = element("div", "skills-row skills-head");
+  header.append(element("span", "skills-cell skill-name", t("skills.skill")));
+  for (const agent of result.agents) header.append(element("span", "skills-cell skill-agent", agent.label));
+  header.append(element("span", "skills-cell skill-actions", ""));
+  table.append(header);
+  for (const skill of result.skills) {
+    const row = element("div", "skills-row");
+    const nameCell = element("button", "skills-cell skill-name skill-expand");
+    nameCell.type = "button";
+    nameCell.title = skill.description || skill.id;
+    nameCell.append(
+      element("span", "", skill.name),
+      skill.in_hub ? element("span", "skill-hub-tag", t("skills.in_hub")) : element("span", "skill-hub-tag is-loose", t("skills.no_hub")),
+    );
+    row.append(nameCell);
+    for (const agent of result.agents) {
+      const presence = skill.present[agent.source];
+      const cell = element("span", `skills-cell skill-presence ${presence ? (presence.kind === "symlink" ? "is-symlink" : "is-entity") : "is-missing"}`);
+      if (presence) {
+        cell.textContent = presence.kind === "symlink" ? "⇄" : "●";
+        cell.title = presence.kind === "symlink" ? t("skills.symlink") : t("skills.entity");
+      } else {
+        cell.textContent = "—";
+        const install = element("button", "text-button skill-install", t("skills.install"));
+        install.type = "button";
+        install.addEventListener("click", async (event) => {
+          event.stopPropagation();
+          if (!skill.hub_path) {
+            showToast(t("skills.no_hub_path"));
+            return;
+          }
+          install.disabled = true;
+          try {
+            const updated = await api("/api/skills/install", {
+              method: "POST",
+              body: JSON.stringify({ skill_path: skill.hub_path, agents: [agent.source] }),
+            });
+            showToast(t("skills.installed"));
+            renderSkillsTable(updated.skills, result.agents);
+          } catch (err) {
+            install.disabled = false;
+            showToast(t("skills.failed"));
+          }
+        });
+        cell.append(install);
+      }
+      row.append(cell);
+    }
+    const actions = element("span", "skills-cell skill-actions");
+    const linked = Object.entries(skill.present).filter(([, v]) => v.kind === "symlink").map(([k]) => k);
+    if (linked.length) {
+      const removeBtn = element("button", "text-button skill-remove", t("skills.remove"));
+      removeBtn.type = "button";
+      removeBtn.addEventListener("click", async () => {
+        removeBtn.disabled = true;
+        try {
+          const updated = await api("/api/skills/remove", {
+            method: "POST",
+            body: JSON.stringify({ skill_name: skill.id, agents: linked }),
+          });
+          showToast(t("skills.removed"));
+          renderSkillsTable(updated.skills, result.agents);
+        } catch (err) {
+          removeBtn.disabled = false;
+          showToast(t("skills.failed"));
+        }
+      });
+      actions.append(removeBtn);
+    }
+    row.append(actions);
+    table.append(row);
+  }
+}
+
+function renderSkillsTable(skills, agents) {
+  document.getElementById("skills-count").textContent = skills.length;
+  const table = document.getElementById("skills-table");
+  const rows = [];
+  for (const skill of skills) {
+    const row = element("div", "skills-row");
+    const nameCell = element("span", "skills-cell skill-name");
+    nameCell.title = skill.description || skill.id;
+    nameCell.append(
+      element("span", "", skill.name),
+      skill.in_hub ? element("span", "skill-hub-tag", t("skills.in_hub")) : element("span", "skill-hub-tag is-loose", t("skills.no_hub")),
+    );
+    row.append(nameCell);
+    for (const agent of agents) {
+      const presence = skill.present[agent.source];
+      row.append(element("span", `skills-cell skill-presence ${presence ? (presence.kind === "symlink" ? "is-symlink" : "is-entity") : "is-missing"}`,
+        presence ? (presence.kind === "symlink" ? "⇄" : "●") : "—"));
+    }
+    row.append(element("span", "skills-cell skill-actions", ""));
+    rows.push(row);
+  }
+  const head = table.querySelector(".skills-head");
+  table.replaceChildren(...(head ? [head, ...rows] : rows));
+}
+
 async function fetchUpdateBadge() {
   const badge = document.getElementById("update-badge");
   if (!badge) return;
@@ -488,9 +606,70 @@ function showDetails(session, options = {}) {
   } else {
     reason.textContent = t("resume.reason_ok");
   }
+  const handoff = document.getElementById("handoff-button");
+  if (handoff) {
+    handoff.hidden = !state.workbench.chat_enabled;
+    handoff.onclick = () => openHandoffDialog(`${session.source}:${session.session_id}`, session.workdir);
+  }
   resetDetailMessages(session);
   dialog.showModal();
   if (session.__autoLoadMessages) loadSessionMessages(session);
+}
+
+function openHandoffDialog(sourceSession, workdir) {
+  chatState.handoffSource = { sourceSession, workdir: workdir || "" };
+  const pills = document.getElementById("handoff-agents");
+  pills.replaceChildren();
+  const available = chatState.agents.filter((agent) => agent.available);
+  if (!available.length) {
+    pills.append(element("span", "pill-empty", t("chat.no_agent")));
+  }
+  for (const agent of available) {
+    const pill = element("button", "agent-pill");
+    pill.type = "button";
+    pill.dataset.source = agent.source;
+    pill.append(makeToolMark(agent.source), element("span", "", sourceLabel(agent.source)));
+    pill.addEventListener("click", () => {
+      for (const item of pills.querySelectorAll(".agent-pill")) {
+        item.classList.toggle("is-active", item.dataset.source === agent.source);
+      }
+    });
+    if (pill === pills.querySelector(".agent-pill")) pill.classList.add("is-active");
+    pills.append(pill);
+  }
+  document.getElementById("handoff-dialog").showModal();
+}
+
+async function createHandoff() {
+  const info = chatState.handoffSource;
+  if (!info) return;
+  const selected = document.querySelector("#handoff-agents .agent-pill.is-active");
+  const target = selected ? selected.dataset.source : (chatState.agents.find((a) => a.available) || {}).source;
+  if (!target) {
+    showToast(t("chat.no_agent"));
+    return;
+  }
+  const button = document.getElementById("handoff-create");
+  button.disabled = true;
+  try {
+    const result = await api("/api/chat/handoff", {
+      method: "POST",
+      body: JSON.stringify({
+        source_session: info.sourceSession,
+        target_source: target,
+        workdir: info.workdir || null,
+      }),
+    });
+    document.getElementById("handoff-dialog").close();
+    showToast(t("handoff.created"));
+    if (document.getElementById("view-chat").hidden) switchView("chat");
+    await loadChatThreads();
+    await selectThread(result.thread.id);
+  } catch (error) {
+    showToast(error.payload?.message ? tb(error.payload.message) : t("handoff.failed"));
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // ---- Markdown 迷你渲染器：先整体转义，再生成受控标签；正文不经过 innerHTML 原样注入 ----
@@ -686,6 +865,9 @@ function switchView(view) {
   try { window.localStorage.setItem("agent-trail.view", view); } catch (error) { /* 隐私模式 */ }
   document.getElementById("view-timeline").hidden = view !== "timeline";
   document.getElementById("view-chat").hidden = view !== "chat";
+  const skillsView = document.getElementById("view-skills");
+  if (skillsView) skillsView.hidden = view !== "skills";
+  if (view === "skills") loadSkills().catch(() => {});
   for (const tab of document.querySelectorAll(".view-tab")) {
     const active = tab.dataset.view === view;
     tab.classList.toggle("is-active", active);
@@ -713,6 +895,7 @@ const chatState = {
   configCache: {},
   startSettings: {},
   attachments: [],
+  handoffSource: null,
   activeThreadId: null,
   activeThread: null,
   activeTaskId: null,
@@ -1593,6 +1776,13 @@ function bindControls() {
     if (files.length) addContentAttachments(files);
   });
   bindFsDialog();
+  document.getElementById("handoff-close").addEventListener("click", () => {
+    document.getElementById("handoff-dialog").close();
+  });
+  document.getElementById("handoff-dialog").addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) event.currentTarget.close();
+  });
+  document.getElementById("handoff-create").addEventListener("click", createHandoff);
   document.querySelectorAll("[data-period]").forEach((button) => {
     button.addEventListener("click", () => {
       state.period = button.dataset.period;
