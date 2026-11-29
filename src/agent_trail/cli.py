@@ -43,6 +43,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="disable local message-body indexing (privacy-first mode; "
         "in-app search and session message views stay off, chat still works)",
     )
+    serve.add_argument(
+        "--no-memory",
+        action="store_true",
+        help="disable the agent-trail/ project memory trio (PROJECT/"
+        "DECISIONS/TASKS.md); handoffs stop initializing and updating them",
+    )
     tray = commands.add_parser("tray", help="system tray app (Linux native; Windows/macOS via [tray] extra)")
     tray.add_argument("--show", action="store_true", help="open the console window at startup")
     tray.add_argument("--foreground", action="store_true", help="run in the foreground (default: detach with logs in ~/.agent-trail/tray.log)")
@@ -127,7 +133,14 @@ def main(argv: list[str] | None = None) -> int:
             indexer = ContentIndexer(store, adapters) if content_enabled else None
             if indexer is not None:
                 indexer.index_due()
-            chat = ChatManager(store, adapters, uploads_dir=args.data_dir / "chat_uploads")
+            memory_enabled = not _env_flag("AGENT_TRAIL_NO_MEMORY") and not (
+                hasattr(args, "no_memory") and args.no_memory
+            )
+            chat = ChatManager(
+                store, adapters,
+                uploads_dir=args.data_dir / "chat_uploads",
+                memory_enabled=memory_enabled,
+            )
             server = LocalServer(store, scanner, port=args.port, indexer=indexer, chat=chat)
             url = server.start()
             print(url, flush=True)

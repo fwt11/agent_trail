@@ -131,10 +131,12 @@ class ChatManager:
         store: LocalStore,
         adapters: list[BaseAdapter],
         uploads_dir: str | Path | None = None,
+        memory_enabled: bool = True,
     ) -> None:
         self.store = store
         self.adapters = list(adapters)
         self.uploads_dir = Path(uploads_dir) if uploads_dir else None
+        self.memory_enabled = memory_enabled
         self._turns: dict[str, _TurnBase] = {}
         self._acp_clients: dict[str, tuple[AcpClient, float]] = {}
         self._approvals: dict[str, tuple[threading.Event, dict]] = {}
@@ -339,6 +341,24 @@ class ChatManager:
         brief_path.write_text(result.brief, encoding="utf-8")
         transcript_path.write_text(result.transcript, encoding="utf-8")
 
+        # 项目记忆三件套：交接驱动初始化（不覆盖已有）+ TASKS 追加。
+        memory_created: list[str] = []
+        if self.memory_enabled and session is not None:
+            try:
+                from .project_memory import append_task_notes, initialize_memory
+
+                created_paths = initialize_memory(directory, f"{session.source} {session.session_id[:12]}", result.brief)
+                memory_created = [p.name for p in created_paths]
+                todos = result.stats.get("todos", 0)
+                if todos:
+                    append_task_notes(
+                        directory,
+                        [f"处理源会话遗留的 {todos} 条待办（详见交接简报）"],
+                        f"{session.source}",
+                    )
+            except OSError:
+                pass  # 记忆写入失败不阻断交接
+
         prompt = (
             "这是一个从其他 agent 交接过来的任务。请先阅读附件 handoff.md（交接简报）"
             "了解任务背景与待办，需要细节时阅读 transcript.md（全量对话记录）。"
@@ -351,7 +371,7 @@ class ChatManager:
         self.store.append_chat_message(thread.id, "user", prompt, utc_now(), attachments=attachments)
         return {
             "thread": thread,
-            "stats": result.stats,
+            "stats": {**result.stats, "memory_created": memory_created},
             "brief_path": str(brief_path),
             "transcript_path": str(transcript_path),
         }

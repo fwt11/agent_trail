@@ -646,6 +646,22 @@ jobs:
           polish_result = _bh(budget_store, [CodexAdapter(Path.home())], big_session, "minimax-code")
           _ = polish_result  # 结构已验，此处确认引用无异常
 
+          # 10.2) 项目记忆三件套：初始化不覆盖 + 简报点名 + no_memory 开关
+          from agent_trail.project_memory import initialize_memory, read_memory, memory_dir, no_memory as _no_mem
+          workdir2 = Path(tmp) / "proj2"; workdir2.mkdir()
+          created_paths = initialize_memory(workdir2, "codex zs", result.brief)
+          assert [p.name for p in created_paths] == ["PROJECT.md", "DECISIONS.md", "TASKS.md"]
+          state = read_memory(workdir2)
+          assert not state.missing and "项目记忆初始化" in state.decisions
+          again = initialize_memory(workdir2, "again", "")
+          assert again == []  # 不覆盖已有
+          assert (memory_dir(workdir2) / "TASKS.md").is_file()
+          # AGENT_TRAIL_NO_MEMORY 开关
+          os.environ["AGENT_TRAIL_NO_MEMORY"] = "1"
+          assert _no_mem()
+          del os.environ["AGENT_TRAIL_NO_MEMORY"]
+          assert not _no_mem()
+
           print("handoff checks OK")
 
           # 11) 技能：扫描/安装/移除（fake HOME）
