@@ -390,6 +390,16 @@ class LocalServer:
             self.chat.prefetch_session(source)
         return {"configOptions": options}
 
+    def _chat_config_refresh(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """后台刷新某来源的配置清单（模型更新等），返回刷新后的缓存。"""
+        source = self._one(query, "source")
+        if not source or len(source) > 100:
+            raise ValueError("invalid source")
+        if self.chat is None:
+            return {"configOptions": []}
+        self.chat.prefetch_session(source)
+        return {"configOptions": self.chat.source_config(source)}
+
     def _chat_handoff(self, payload: Any) -> tuple[int, dict[str, Any]]:
         if self.chat is None:
             return 409, {"status": "unavailable", "message": "chat disabled"}
@@ -618,6 +628,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._json(200, self.app._chat_config(parse_qs(urlsplit(self.path).query)))
             elif path == "/api/chat/config-defaults":
                 self._json(200, self.app._chat_config_defaults(parse_qs(urlsplit(self.path).query)))
+            elif path == "/api/chat/config-refresh":
+                self._json(200, self.app._chat_config_refresh(parse_qs(urlsplit(self.path).query)))
             elif path == "/api/chat/approvals":
                 self._json(200, self.app._chat_approvals(parse_qs(urlsplit(self.path).query)))
             elif path == "/api/fs/list":

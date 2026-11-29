@@ -150,8 +150,15 @@ class ChatManager:
         self._acp_clients: dict[str, tuple[AcpClient, float]] = {}
         self._approvals: dict[str, tuple[threading.Event, dict]] = {}
         # 每个来源最近一次会话的 configOptions（模型/思考强度/模式选项），
-        # 供起始页在会话建立前渲染选择器。
+        # 供起始页在会话建立前渲染选择器。磁盘缓存让切换 agent 时 chips
+        # 立即显示（真实获取异步刷新）。
         self._config_cache: dict[str, list[dict]] = {}
+        self._config_cache_path = (
+            (Path(uploads_dir).parent / "config-cache.json")
+            if uploads_dir
+            else Path.home() / ".session-trail" / "config-cache.json"
+        )
+        self._load_config_cache()
         # 起始页选中 agent 即预建的 ACP 会话（cwd=home）：发送时若线程
         # 工作目录一致则直接复用，避免"发消息后才出现配置/才建会话"。
         self._pending_sessions: dict[str, tuple[AcpClient, float]] = {}
@@ -160,6 +167,26 @@ class ChatManager:
         self._lock = threading.Lock()
         self._reaper = threading.Thread(target=self._reap_loop, daemon=True, name="acp-reaper")
         self._reaper.start()
+        self._load_config_cache()
+
+    # ---- configOptions 磁盘缓存（切换 agent 时 chips 立即显示） ----
+
+    def _load_config_cache(self) -> None:
+        try:
+            data = json.loads(self._config_cache_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self._config_cache = data
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            pass  # 首次运行/缓存损坏：空缓存，等首次会话填充
+
+    def _save_config_cache(self) -> None:
+        try:
+            self._config_cache_path.parent.mkdir(parents=True, exist_ok=True)
+            self._config_cache_path.write_text(
+                json.dumps(self._config_cache, ensure_ascii=False), encoding="utf-8"
+            )
+        except OSError:
+            pass  # 缓存写失败不影响功能（下次会话再写）
 
     # ---- 能力盘点 ----
 
@@ -735,6 +762,7 @@ class ChatManager:
             self.store.set_thread_acp_session(thread.id, client.session_id)
         if client.config_options:
             self._config_cache[thread.source] = client.config_options
+            self._save_config_cache()
         with self._acp_lock:
             self._acp_clients[thread.id] = (client, time.monotonic())
 
