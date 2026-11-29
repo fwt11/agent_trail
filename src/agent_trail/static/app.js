@@ -1155,6 +1155,25 @@ function renderMessageAttachments(parent, attachments, { previewByUrl = false } 
   parent.append(box);
 }
 
+// 额度油表（Orbital quotaDisplay 诚实规则）：显示剩余量；limited 红、
+// weekly 剩更少才显示；无快照/过期 = 不显示（未知≠正常）
+function quotaBadge(agent) {
+  const quota = agent.quota;
+  if (!quota) return null;
+  const windows = quota.windows || {};
+  const nowSec = Date.now() / 1000;
+  const alive = (w) => w && (w.resets_at === null || w.resets_at === undefined || w.resets_at > nowSec);
+  const five = alive(windows.five_hour) ? windows.five_hour : null;
+  const weekly = alive(windows.weekly) ? windows.weekly : null;
+  let chosen = five;
+  if (weekly && (!chosen || (100 - weekly.used_pct) < (100 - chosen.used_pct))) chosen = weekly;
+  if (!chosen) return null;
+  const left = Math.max(0, 100 - chosen.used_pct);
+  const tag = element("span", `quota-badge ${quota.limited ? "is-limited" : left < 20 ? "is-low" : ""}`, `${left}%`);
+  tag.title = quota.limited ? t("quota.limited_hint") : t("quota.left_hint");
+  return tag;
+}
+
 function updateComposerPlaceholder() {
   const input = document.getElementById("chat-input");
   const thread = chatState.activeThread;

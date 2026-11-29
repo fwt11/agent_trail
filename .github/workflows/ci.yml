@@ -711,6 +711,24 @@ jobs:
               assert _pnl(["codex"], _qdir) == "codex"
           print("quota checks OK")
 
+          # 13) 前端引用完整性：显式清单防"调用加了、定义漏加"的回归
+          # （v0.7.0 曾发生 quotaBadge 有调用无定义，导致胶囊区空白）
+          import re as _re
+          _app = (Path(__file__).parent / "src" / "agent_trail" / "static" / "app.js")
+          if not _app.is_file():
+              _app = Path("src/agent_trail/static/app.js")
+          _src = _app.read_text(encoding="utf-8")
+          for _fn in (
+              "quotaBadge", "loadChatCapabilities", "loadChatThreads",
+              "loadSkills", "renderAttachList", "markdownToHtml",
+              "makeMessageNode", "resetDetailMessages", "loadSessionMessages",
+          ):
+              uses = len(_re.findall(r"\b" + _fn + r"\b", _src))
+              assert uses >= 1, f"{_fn} missing from app.js"
+              has_def = bool(_re.search(r"function\s+" + _fn + r"\s*\(", _src)) or bool(_re.search(r"const\s+" + _fn + r"\s*=", _src))
+              assert has_def, f"{_fn} called but never defined ({uses} refs)"
+          print("app.js reference integrity OK")
+
           print("workbench unit checks OK on", sys.platform)
           PY
       - name: Smoke test in a fresh venv
