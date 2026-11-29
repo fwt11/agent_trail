@@ -167,7 +167,7 @@ class ChatManager:
         self._lock = threading.Lock()
         self._reaper = threading.Thread(target=self._reap_loop, daemon=True, name="acp-reaper")
         self._reaper.start()
-        self._load_config_cache()
+        self.prefetch_all_configs()
 
     # ---- configOptions 磁盘缓存（切换 agent 时 chips 立即显示） ----
 
@@ -226,6 +226,19 @@ class ChatManager:
         """该来源最近一次会话的 configOptions 缓存（起始页用）。"""
         return self._config_cache.get(source, [])
 
+    @staticmethod
+    def _acp_env(backend: ChatBackend | None) -> dict[str, str]:
+        """ACP 子进程环境：用户 shell 求值的 PATH + 各家注入项（如 ZCODE_BIN）。
+
+        prefetch 曾漏注入导致 mise 系 agent（mcode/codebuddy/opencode）与
+        npx 桥（zcode）的后台预取全部 FileNotFoundError——配置 chips 因此
+        长期为空。
+        """
+        env = _user_env()
+        if backend is not None and backend.env_extra:
+            env.update(backend.env_extra)
+        return env
+
     def prefetch_session(self, source: str) -> None:
         """选中 agent 后台预建 ACP 会话：配置选项立即就绪，发送时复用。"""
         backend = CHAT_BACKENDS.get(source)
@@ -244,29 +257,53 @@ class ChatManager:
             if source in self._prefetching:
                 return
             self._prefetching.add(source)
+        threading.Thread(target=self._prefetch_sync, args=(source, command, backend),
+                         daemon=True, name="acp-prefetch").start()
 
+    def _prefetch_sync(self, source: str, command: tuple[str, ...],
+                       backend: ChatBackend) -> None:
+        """预建的同步体：启动 ACP、取配置、登记待复用会话。失败静默。"""
+        try:
+            client = AcpClient(
+                command=list(command),
+                env=self._acp_env(backend),
+                cwd=str(Path.home()),
+                on_update=lambda update: None,  # 无活动回合，更新即弃
+                on_permission=lambda params: {"outcome": {"outcome": "cancelled"}},
+                on_closed=lambda: None,
+            )
+            client.start()
+            client.new_session(str(Path.home()))
+            if client.config_options:
+                self._config_cache[source] = client.config_options
+                self._save_config_cache()  # 随取随存：serve 重启后 chips 立即可用
+            with self._acp_lock:
+                self._pending_sessions[source] = (client, time.monotonic())
+        except AcpError:
+            pass  # 预建失败静默：发送时按正常路径建会话并如实报错
+        finally:
+            with self._acp_lock:
+                self._prefetching.discard(source)
+
+    def prefetch_all_configs(self) -> None:
+        """serve 启动后串行预取全部可用 agent 的配置（每个约 1-3 秒）。
+
+        起始页对每个 agent 都即时给出模型/思考/模式 chips；agent 升级
+        （configOptions 变化，如 kimi 2.9 新增模型表）后重启 serve 即刷新。
+        """
         def _work() -> None:
-            try:
-                client = AcpClient(
-                    command=list(command),
-                    cwd=str(Path.home()),
-                    on_update=lambda update: None,  # 无活动回合，更新即弃
-                    on_permission=lambda params: {"outcome": {"outcome": "cancelled"}},
-                    on_closed=lambda: None,
-                )
-                client.start()
-                client.new_session(str(Path.home()))
-                if client.config_options:
-                    self._config_cache[source] = client.config_options
+            for source, backend in CHAT_BACKENDS.items():
+                if backend.resolve_executable() is None:
+                    continue
+                command = backend.resolve_acp_command()
+                if command is None:
+                    continue
                 with self._acp_lock:
-                    self._pending_sessions[source] = (client, time.monotonic())
-            except AcpError:
-                pass  # 预建失败静默：发送时按正常路径建会话并如实报错
-            finally:
-                with self._acp_lock:
-                    self._prefetching.discard(source)
-
-        threading.Thread(target=_work, daemon=True, name="acp-prefetch").start()
+                    if source in self._prefetching:
+                        continue
+                    self._prefetching.add(source)
+                self._prefetch_sync(source, command, backend)
+        threading.Thread(target=_work, daemon=True, name="acp-prefetch-all").start()
 
     # ---- 线程管理 ----
 
@@ -734,7 +771,7 @@ class ChatManager:
                 resolved_command[0] = resolved
         client = AcpClient(
             command=resolved_command,
-            env=_user_env(),
+            env=self._acp_env(CHAT_BACKENDS.get(thread.source)),
             cwd=thread.workdir,
             on_update=lambda update, thread_id=thread.id: self._handle_acp_update(thread_id, update),
             on_permission=lambda params, thread_id=thread.id: self._handle_acp_permission(thread_id, params),

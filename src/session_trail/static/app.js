@@ -1744,6 +1744,8 @@ const SHORT_OPTION_NAMES = Object.freeze({
   "local environment": "Local",
   "sandbox environment": "Sandbox",
   "cloud environment": "Cloud",
+  "k3.1 pro highspeed 2x usage cost": "K3.1 Pro HS",
+  "k2.7 code highspeed": "K2.7 Code HS",
 });
 
 function shortOptionName(name) {
@@ -1852,6 +1854,20 @@ async function loadStartConfig() {
   }
   if (chatState.selectedAgent === source) {
     renderConfigChips(options || [], null);
+    // 缓存命中也触发一次后台刷新：agent 升级（configOptions 变化）后自发更新。
+    api(`/api/chat/config-refresh?source=${encodeURIComponent(source)}`).catch(() => {});
+    setTimeout(() => {
+      if (chatState.selectedAgent !== source || chatState.activeThreadId) return;
+      api(`/api/chat/config-defaults?source=${encodeURIComponent(source)}`)
+        .then((result) => {
+          const fresh = result.configOptions || [];
+          if (fresh.length && JSON.stringify(fresh) !== JSON.stringify(options)) {
+            chatState.configCache[source] = fresh;
+            renderConfigChips(fresh, null);
+          }
+        })
+        .catch(() => {});
+    }, 3500);
   }
 }
 
