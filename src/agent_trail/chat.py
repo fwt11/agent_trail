@@ -66,8 +66,11 @@ def _user_env() -> dict[str, str]:
 
 
 def _content_blocks(prompt: str, attachments: list[dict]) -> list[dict]:
-    """构建 ACP session/prompt 内容块：文本 + 附件 resource_link。
+    """构建 ACP session/prompt 内容块：文本在前、附件 resource_link 在后。
 
+    排序即缓存策略（Orbital 三段式 prompt_builder 的等价原则）：本会话
+    内不变的部分（文本指令、稳定路径引用）在前，易变内容永远追加在尾部
+    ——provider 的前缀缓存按内容前缀命中，顺序颠倒会打爆缓存。
     附件一律传本机绝对路径（kind=path 零拷贝引用原文件；kind=upload
     已由 server 落盘）——agent 用自己的读取工具打开，服务器不复制图片。
     """
@@ -80,6 +83,11 @@ def _content_blocks(prompt: str, attachments: list[dict]) -> list[dict]:
             "name": att.get("name") or Path(att["path"]).name,
         })
     return blocks
+
+
+# 长会话治理：单线程消息超过该数量后，在事件流打 compaction 触发点标记
+# （第一期只记录触发点供后续摘要策略使用；策略本身后定）。
+HISTORY_COMPACTION_THRESHOLD = 200
 
 
 def save_upload(uploads_dir: Path, thread_id: str, name: str, data: bytes) -> Path:
@@ -517,6 +525,15 @@ class ChatManager:
         self.store.append_chat_message(
             thread_id, "user", prompt, utc_now(), attachments=normalized or None
         )
+        # 长会话治理：历史超过阈值时记录 compaction 触发点（第一期只落
+        # marker；摘要策略后定，届时已有触发历史可回放）。
+        history_count = len(self.store.thread_messages(thread_id))
+        if history_count >= HISTORY_COMPACTION_THRESHOLD:
+            self.store.append_chat_message(
+                thread_id, "system",
+                f"[compaction-point] 历史已达 {history_count} 条（阈值 {HISTORY_COMPACTION_THRESHOLD}）",
+                utc_now(),
+            )
         if thread.title in ("", "New chat", "新对话"):
             # 首条消息自动命名线程（AionUI 式体验）。
             title = prompt.replace("\n", " ")[:TITLE_MAX_CHARS].strip() or "New chat"
