@@ -654,6 +654,17 @@ def run_gtk(icon_path: Path, show: bool = False) -> int:
             self.updates.core_start = lambda: self.core.start() if self.core.available and self.core.state == "stopped" else None
             self.update_menu()
             threading.Thread(target=self._update_check_loop, daemon=True).start()
+            # 单实例显示请求轮询：desktop 图标第二次点击 → tray.show 文件
+            GLib.timeout_add_seconds(2, self._poll_show_request)
+
+        def _poll_show_request(self) -> bool:
+            try:
+                if SHOW_REQUEST_PATH.is_file():
+                    SHOW_REQUEST_PATH.unlink()
+                    GLib.idle_add(self.open_console)
+            except OSError:
+                pass
+            return True  # 继续轮询
 
         def _update_check_loop(self) -> None:
             time.sleep(20.0)  # 避开启动网络争用
