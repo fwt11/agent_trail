@@ -1,4 +1,4 @@
-# Agent 足迹（agent-trail）
+# Agent 足迹（session-trail）
 
 中文 | [English](README.en.md)
 
@@ -59,8 +59,8 @@ pip install session-trail
 或从源码安装：
 
 ```bash
-git clone https://github.com/fwt11/agent_trail.git
-cd agent_trail
+git clone https://github.com/fwt11/session_trail.git
+cd session_trail
 pip install .
 ```
 
@@ -119,7 +119,7 @@ Windows 自启动写注册表 HKCU Run 键；后台运行经 pythonw 脱离终�
 
 `session-trail tray` 默认脱离终端后台运行：命令立即返回，日志追加在 `~/.session-trail/tray.log`，关闭终端不影响托盘；`--foreground` 可前台运行调试。托盘以子进程方式管理 `session-trail serve`——**启动托盘即自动拉起服务**（菜单里可停止/启动，异常退出自动重启）。窗口直接关闭只是隐藏，退出走托盘菜单，或 `kill $(cat ~/.session-trail/tray.lock)`；flock 单实例锁防止重复启动（重复执行会提示"已在运行"）。
 
-托盘图标走原生 StatusNotifierItem/DBusMenu 协议（`agent_trail/tray/sni.py`，Gio 实现——libayatana 在 Deepin 23 的托盘守护上不工作，详见源码注释）。内嵌 WebView 默认使用软件合成（`WEBKIT_DISABLE_DMABUF_RENDERER` / `WEBKIT_DISABLE_COMPOSITING_MODE`，可用同名环境变量覆盖），避免在无 DRM 权限的会话里出现空白窗口。`serve` 的所有命令行形态保持不变，无托盘环境（SSH/无桌面）不受影响。
+托盘图标走原生 StatusNotifierItem/DBusMenu 协议（`session_trail/tray/sni.py`，Gio 实现——libayatana 在 Deepin 23 的托盘守护上不工作，详见源码注释）。内嵌 WebView 默认使用软件合成（`WEBKIT_DISABLE_DMABUF_RENDERER` / `WEBKIT_DISABLE_COMPOSITING_MODE`，可用同名环境变量覆盖），避免在无 DRM 权限的会话里出现空白窗口。`serve` 的所有命令行形态保持不变，无托盘环境（SSH/无桌面）不受影响。
 
 ## 工作原理
 

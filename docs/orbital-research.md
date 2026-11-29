@@ -3,7 +3,7 @@
 - 研究对象：https://github.com/zqiren/Orbital（本地克隆：`/home/fwt/workspace/learn/Orbital`）
 - 研究日期：2026-11-28
 - 研究方法：README + 代码全量走读（重点 `agent_os/agent/`、`agent_os/daemon_v2/`、`agent_os/queue/`），所有结论均有文件路径与代码佐证
-- 研究目的：为 agent-trail（会话交接 + 技能统一管理）吸收设计
+- 研究目的：为 session-trail（会话交接 + 技能统一管理）吸收设计
 
 ---
 
@@ -36,7 +36,7 @@
 - **record turn 有硬预算**：最多 3 次 LLM 调用、6 次工具调用、只能用 read/edit/write——防止"记录"本身变成无底洞
 - **预算治理**：每文件有 token 预算（如 decisions 7000/9000 soft/hard），超了走独立隐藏 editor 会话按 block id 归档到 `*_ARCHIVE.md`，归档条目可凭 id 找回
 
-**对我们的启发**：agent-trail 的交接文档目前是"交接时一次性生成"；Orbital 证明了"持续维护的项目记忆文件 + run 结束记录"是更优的形态——交接时源文件就是现成的、始终新鲜的。
+**对我们的启发**：session-trail 的交接文档目前是"交接时一次性生成"；Orbital 证明了"持续维护的项目记忆文件 + run 结束记录"是更优的形态——交接时源文件就是现成的、始终新鲜的。
 
 ### 2.2 提示词工程：三段式缓存 + 快照冻结
 
@@ -95,7 +95,7 @@
 
 > "Previous session logs — read only when you need earlier details:"（列出各 agent 原生日志的真实路径）
 
-"这里什么都不注入：接收者需要更早细节时自己去开文件。"——与 agent-trail 的 `resource_link` 零拷贝思路完全一致，但多了一步：明确告诉接收方"什么时候去读"。
+"这里什么都不注入：接收者需要更早细节时自己去开文件。"——与 session-trail 的 `resource_link` 零拷贝思路完全一致，但多了一步：明确告诉接收方"什么时候去读"。
 
 **第三层：项目记忆文件**——worker 系统提示列出五个文件的路径并声明 "They are authoritative: if they conflict with the user's immediate request, ask for clarification"。
 
@@ -117,13 +117,13 @@
 
 ---
 
-## 4. 与 agent-trail 的对照
+## 4. 与 session-trail 的对照
 
-| 维度 | Orbital | agent-trail 现状 | 差距/启示 |
+| 维度 | Orbital | session-trail 现状 | 差距/启示 |
 |---|---|---|---|
 | 上下文载体 | 五类持续维护文件（run 结束 record turn 增量写入） | 交接时一次性机械拼接 | **最大差距**。应引入"项目记忆文件持续维护"形态：交接时素材永远是新鲜的 |
 | 交接机制 | 共享对话 + recap 增量（字节预算 + 按接收者窗口收缩）+ source-logs 路径块 | 简报 + 全量导出附件（resource_link） | 思路同源（我们也是"路径引用零拷贝"）；可吸收：**recap 的增量 scope 与字节预算**、交接文档里附"源日志路径清单" |
-| 多 agent 同会话 | 一条共享对话，pin 切换 | 一线程一 agent | 架构级差异；我们的"派生新线程"模型在 agent-trail 的定位（轻量工作台）下更简单，但 picker 自动避让（prefer_not_limited）值得做 |
+| 多 agent 同会话 | 一条共享对话，pin 切换 | 一线程一 agent | 架构级差异；我们的"派生新线程"模型在 session-trail 的定位（轻量工作台）下更简单，但 picker 自动避让（prefer_not_limited）值得做 |
 | 额度感知 | push/pull 双模式 + 诚实显示规则 + 自动避让 | 无 | 中期可做：先做显示（各家协议已探明），再做避让 |
 | 任务闭环 | 契约前置 per-item header + 纠正轮 + 强制 BLOCKED | 无队列 | 若做任务队列，直接抄这套三层机制 |
 | 传输层 | SDK/app-server/ACP/PTY 四通道统一接口 | ACP + one-shot 双通道 | 已同构；Orbital 的 PTY 兜底与协议版本钉死策略可参考 |
@@ -135,7 +135,7 @@
 
 1. **交接文档附"源日志路径清单"**（Orbital source-logs 块的等价物）：我们已有各 agent 原生记录路径（`source_locator`），在 handoff.md 末尾追加"更早细节请自行阅读"清单——半小时工作量，补齐"简报之外的完整保真"第二通道
 2. **字节预算**：简报与全量导出加上限与"按目标 agent 上下文窗口收缩"（`RECAP_CAP_BYTES` + `handoff_budget_bytes` 的思路），超限时保首条+最新可放下的行
-3. **项目记忆文件形态**（中期）：把"交接时生成"升级为"`agent-trail/` 目录下持续维护的 PROJECT_STATE/DECISIONS/LESSONS"——record 时机可先用"交接与扫描时"，不必上 record turn 全套
+3. **项目记忆文件形态**（中期）：把"交接时生成"升级为"`session-trail/` 目录下持续维护的 PROJECT_STATE/DECISIONS/LESSONS"——record 时机可先用"交接与扫描时"，不必上 record turn 全套
 4. **额度显示与自动避让**（中期）：ACP 会话里各家额度事件逐步可探（kimi/codex 先行）
 5. **前缀缓存三段式**（长线）：ACP 长驻会话的 system prompt 结构化，为 provider 缓存优化
 

@@ -106,7 +106,7 @@ class TerminalLauncher:
         return TerminalLauncher._terminals  # POSIX（含 macOS 的回退路径）
 
     def _terminal_command(self) -> tuple[str | None, tuple[str, ...]]:
-        terminal_name = self.terminal or os.environ.get("AGENT_TRAIL_TERMINAL")
+        terminal_name = self.terminal or os.environ.get("SESSION_TRAIL_TERMINAL")
         if terminal_name:
             template = (
                 self.args_template
@@ -124,7 +124,7 @@ class TerminalLauncher:
 
     @staticmethod
     def _environment_template() -> tuple[str, ...]:
-        raw = os.environ.get("AGENT_TRAIL_TERMINAL_ARGS", "[]")
+        raw = os.environ.get("SESSION_TRAIL_TERMINAL_ARGS", "[]")
         value = json.loads(raw)
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
             raise ValueError("terminal arguments must be a string array")

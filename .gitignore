@@ -7,8 +7,8 @@ dist/
 .venv/
 venv/
 
-# 本地运行数据（agent-trail 自己的索引，勿提交）
-.agent-trail/
+# 本地运行数据（session-trail 自己的索引，勿提交）
+.session-trail/
 
 # Agent 工作流状态与会话数据（本地私有，勿发布）
 .superpowers/

@@ -2,7 +2,7 @@
 
 隐私与安全边界：
 - 版本检查只向 pypi.org 查询本包的最新版本号（元数据查询，不携带任何
-  用户数据），结果缓存一天；`--no-update-check` / AGENT_TRAIL_NO_UPDATE_CHECK
+  用户数据），结果缓存一天；`--no-update-check` / SESSION_TRAIL_NO_UPDATE_CHECK
   可整体关闭
 - 升级必须由用户显式触发（托盘菜单 / `session-trail update`），不做静默
   自动更新——适配器在追赶各 agent 的数据格式，静默升级可能在用户不知情
@@ -33,7 +33,7 @@ UPGRADE_TIMEOUT = 900.0
 def no_update_check() -> bool:
     import os
 
-    return os.environ.get("AGENT_TRAIL_NO_UPDATE_CHECK", "").strip().lower() in {"1", "true", "yes", "on"}
+    return os.environ.get("SESSION_TRAIL_NO_UPDATE_CHECK", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def current_version() -> str | None:

@@ -26,9 +26,6 @@ def _env_flag(name: str) -> bool:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from .project_memory import migrate_legacy_storage
-
-    migrate_legacy_storage()  # 命令更名配套：一次性搬 ~/.agent-trail → ~/.session-trail
     parser = argparse.ArgumentParser(prog="session-trail")
     parser.add_argument("--home", type=Path, default=Path.home())
     parser.add_argument("--data-dir", type=Path, default=Path.home() / ".session-trail")
@@ -132,11 +129,11 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "serve":
             scanner = ScanService(store, adapters)
             scanner.scan_all()
-            content_enabled = not args.no_content_index and not _env_flag("AGENT_TRAIL_NO_CONTENT")
+            content_enabled = not args.no_content_index and not _env_flag("SESSION_TRAIL_NO_CONTENT")
             indexer = ContentIndexer(store, adapters) if content_enabled else None
             if indexer is not None:
                 indexer.index_due()
-            memory_enabled = not _env_flag("AGENT_TRAIL_NO_MEMORY") and not (
+            memory_enabled = not _env_flag("SESSION_TRAIL_NO_MEMORY") and not (
                 hasattr(args, "no_memory") and args.no_memory
             )
             chat = ChatManager(

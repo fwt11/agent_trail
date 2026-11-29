@@ -1,5 +1,5 @@
 include LICENSE
 include README.md
 include README.en.md
-recursive-include src/agent_trail/static *
-recursive-include src/agent_trail/tray *.png *.template
+recursive-include src/session_trail/static *
+recursive-include src/session_trail/tray *.png *.template

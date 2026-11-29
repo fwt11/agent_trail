@@ -170,7 +170,7 @@
 - 原生 HTML/CSS/JavaScript 的单页控制台。
 - 本地 HTTP 服务只绑定 `127.0.0.1`。
 - 独立终端启动层，检测可用终端并允许用户配置参数数组模板。
-- 建议产品命令和数据目录暂用 `agent-trail` 与 `~/.agent-trail`；命名可在实现前替换，不影响架构。
+- 建议产品命令和数据目录暂用 `session-trail` 与 `~/.session-trail`；命名可在实现前替换，不影响架构。
 
 模块边界：扫描调度、适配器、规范化与去重、本地索引、查询 API、网页 UI、恢复/终端启动、状态与错误展示。
 
@@ -232,8 +232,8 @@
 
 ### 放宽后的隐私边界
 
-- 消息正文**只在需要时**从源文件惰性读取，仅落本机 `~/.agent-trail/index.sqlite`（`content_messages` / `message_fts` 表），绝不上传；仍禁止读取 credentials/auth/token 类文件。
-- 正文索引可用 `serve --no-content-index`（或 `AGENT_TRAIL_NO_CONTENT=1`）整体关闭；关闭后全文搜索与详情消息查看显示"未启用"，应用内对话不受影响。
+- 消息正文**只在需要时**从源文件惰性读取，仅落本机 `~/.session-trail/index.sqlite`（`content_messages` / `message_fts` 表），绝不上传；仍禁止读取 credentials/auth/token 类文件。
+- 正文索引可用 `serve --no-content-index`（或 `SESSION_TRAIL_NO_CONTENT=1`）整体关闭；关闭后全文搜索与详情消息查看显示"未启用"，应用内对话不受影响。
 - 每会话索引上限 2000 条消息、单条 20KB，封顶 DB 增长；失效键 = source_locator 的 `mtime_ns + size + adapter_version`。
 
 ### 新增适配器可选能力（不破坏现有 9 个适配器）

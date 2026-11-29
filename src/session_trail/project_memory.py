@@ -5,7 +5,7 @@
 
 写入纪律（第一期，交接驱动）：只在交接时初始化（源素材填充）与追加
 TASKS 增量；不做回合结束的 record turn（第二版再上）。用户可用
-`--no-memory` / AGENT_TRAIL_NO_MEMORY 整体关闭。
+`--no-memory` / SESSION_TRAIL_NO_MEMORY 整体关闭。
 
 格式约定（供各 agent 直接阅读）：
 - PROJECT.md：`## 当前状态` 正文段 + `## 下一步` 列表
@@ -21,8 +21,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 MEMORY_DIR = "session-trail"
-# 0.7 及以前的旧目录名：读取时兼容（有旧无新则读旧），写入只用新目录
-LEGACY_MEMORY_DIR = "agent-trail"
 PROJECT_FILE = "PROJECT.md"
 DECISIONS_FILE = "DECISIONS.md"
 TASKS_FILE = "TASKS.md"
@@ -33,7 +31,7 @@ INJECT_ORDER = (DECISIONS_FILE, TASKS_FILE, PROJECT_FILE)
 
 
 def no_memory() -> bool:
-    return os.environ.get("AGENT_TRAIL_NO_MEMORY", "").strip().lower() in {
+    return os.environ.get("SESSION_TRAIL_NO_MEMORY", "").strip().lower() in {
         "1", "true", "yes", "on",
     }
 
@@ -65,7 +63,6 @@ class ProjectMemory:
 
 def read_memory(workdir: str | Path) -> ProjectMemory:
     base = memory_dir(workdir)
-    legacy = Path(workdir) / LEGACY_MEMORY_DIR
     state = ProjectMemory(workdir=str(workdir))
     for attr, name in (
         ("project", PROJECT_FILE),
@@ -73,11 +70,6 @@ def read_memory(workdir: str | Path) -> ProjectMemory:
         ("tasks", TASKS_FILE),
     ):
         path = base / name
-        if not path.is_file():
-            # 旧目录兼容：有旧无新则读旧
-            legacy_path = legacy / name
-            if legacy_path.is_file():
-                path = legacy_path
         try:
             if path.is_file():
                 setattr(state, attr, path.read_text(encoding="utf-8", errors="replace"))
@@ -147,9 +139,9 @@ def _bridge_block() -> str:
         f"{BRIDGE_BEGIN}\n"
         "## 项目记忆（session-trail 维护）\n\n"
         "以下文件是本项目的权威记忆，任务开始时请先阅读，状态变化时同步更新：\n\n"
-        f"- 项目状态：`agent-trail/{PROJECT_FILE}`\n"
-        f"- 已有决定：`agent-trail/{DECISIONS_FILE}`\n"
-        f"- 任务清单：`agent-trail/{TASKS_FILE}`\n"
+        f"- 项目状态：`session-trail/{PROJECT_FILE}`\n"
+        f"- 已有决定：`session-trail/{DECISIONS_FILE}`\n"
+        f"- 任务清单：`session-trail/{TASKS_FILE}`\n"
         f"{BRIDGE_END}\n"
     )
 
@@ -209,22 +201,3 @@ def append_task_notes(workdir: str | Path, notes: list[str], source_label: str) 
     except OSError:
         return False
     return True
-
-
-def migrate_legacy_storage() -> bool:
-    """一次性把 ~/.agent-trail 迁移到 ~/.session-trail（命令更名配套）。
-
-    仅当旧目录存在且新目录不存在时执行（幂等）；失败返回 False 不阻断。
-    """
-    home = Path.home()
-    legacy = home / ".agent-trail"
-    target = home / ".session-trail"
-    if not legacy.is_dir() or target.exists():
-        return False
-    try:
-        import shutil
-
-        shutil.move(str(legacy), str(target))
-        return True
-    except OSError:
-        return False

@@ -58,8 +58,8 @@ pip install session-trail
 Or from source:
 
 ```bash
-git clone https://github.com/fwt11/agent_trail.git
-cd agent_trail
+git clone https://github.com/fwt11/session_trail.git
+cd session_trail
 pip install .
 ```
 
@@ -106,7 +106,7 @@ The first `session-trail tray` run after pip install automatically registers "Ag
 
 Two backends:
 
-- **Linux**: native SNI + WebKit2GTK via system GI bindings. If the interpreter running agent-trail lacks them, the CLI re-executes with a system Python automatically; otherwise `sudo apt install python3-gi gir1.2-webkit2-4.1`
+- **Linux**: native SNI + WebKit2GTK via system GI bindings. If the interpreter running session-trail lacks them, the CLI re-executes with a system Python automatically; otherwise `sudo apt install python3-gi gir1.2-webkit2-4.1`
 - **Windows/macOS**: pystray + pywebview via an optional extra:
 
 ```bash
@@ -118,7 +118,7 @@ Windows launch-at-login writes the HKCU Run registry key; background mode relaun
 
 `session-trail tray` detaches from the terminal by default: the command returns immediately, logs append to `~/.session-trail/tray.log`, and closing the terminal does not affect the tray; use `--foreground` to debug in the foreground. The tray manages `session-trail serve` as a subprocess — **starting the tray starts the service** (stop/start from the menu; automatic restart with backoff if it dies). Closing the window only hides it; quit lives in the tray menu, or `kill $(cat ~/.session-trail/tray.lock)`. A flock single-instance lock prevents duplicates (a second invocation prints "already running").
 
-The tray icon speaks the native StatusNotifierItem/DBusMenu protocol (`agent_trail/tray/sni.py`, implemented with Gio — libayatana does not work against Deepin 23's tray daemon; see source comments). The embedded WebView defaults to software compositing (`WEBKIT_DISABLE_DMABUF_RENDERER` / `WEBKIT_DISABLE_COMPOSITING_MODE`, overridable via env), avoiding blank windows on sessions without DRM access. All `serve`/CLI forms keep working without a desktop.
+The tray icon speaks the native StatusNotifierItem/DBusMenu protocol (`session_trail/tray/sni.py`, implemented with Gio — libayatana does not work against Deepin 23's tray daemon; see source comments). The embedded WebView defaults to software compositing (`WEBKIT_DISABLE_DMABUF_RENDERER` / `WEBKIT_DISABLE_COMPOSITING_MODE`, overridable via env), avoiding blank windows on sessions without DRM access. All `serve`/CLI forms keep working without a desktop.
 
 ## How it works
 

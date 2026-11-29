@@ -594,7 +594,7 @@ class LocalServer:
 
 
 class _RequestHandler(BaseHTTPRequestHandler):
-    server_version = "AgentTrail"
+    server_version = "SessionTrail"
     sys_version = ""
 
     @property
@@ -724,7 +724,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
         """SSE：按游标重放任务事件历史并实时推送新事件。
 
         事件不消费（任务对象持有完整历史），断线重连、晚到的订阅者都能
-        从头重放。认证沿用 X-Agent-Trail-Key 头（前端用 fetch 流读取而非
+        从头重放。认证沿用 X-Session-Trail-Key 头（前端用 fetch 流读取而非
         EventSource，避免 key 出现在 URL/日志里）。
         """
         if self.app.chat is None:
@@ -770,7 +770,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
         return self.headers.get("Host", "") == f"127.0.0.1:{self.server.server_port}"
 
     def _valid_key(self) -> bool:
-        supplied = self.headers.get("X-Agent-Trail-Key", "")
+        supplied = self.headers.get("X-Session-Trail-Key", "")
         return bool(supplied) and secrets.compare_digest(supplied, self.app.key)
 
     def _valid_origin(self) -> bool:

@@ -2,7 +2,7 @@
 
 - 日期：2026-11-29
 - 依据：[Orbital 研究文档](orbital-research.md)
-- 原则：保持 agent-trail 的定位（**轻量本地工作台 + 零依赖**），不做 Orbital 的全量复刻——吸收与定位相符的设计，放弃与管理层编排器定位冲突的部分
+- 原则：保持 session-trail 的定位（**轻量本地工作台 + 零依赖**），不做 Orbital 的全量复刻——吸收与定位相符的设计，放弃与管理层编排器定位冲突的部分
 
 ## 现状小结
 
@@ -42,13 +42,13 @@ Orbital 的 `RECAP_CAP_BYTES`（60KB）+ `handoff_budget_bytes`（按接收线�
 
 ## 第二期（0.8）：项目记忆文件 —— 上下文载体升级 ⏱ 2 周
 
-对标 Orbital 五类文件，收敛为 **agent-trail 版三件套**（放项目根 `agent-trail/` 目录，用户可 `--no-memory` 关闭）：
+对标 Orbital 五类文件，收敛为 **session-trail 版三件套**（放项目根 `session-trail/` 目录，用户可 `--no-memory` 关闭）：
 
 | 文件 | 内容 | 对应 Orbital |
 |---|---|---|
-| `agent-trail/PROJECT.md` | 项目状态：现在处于什么状态、下一步 | PROJECT_STATE.md |
-| `agent-trail/DECISIONS.md` | 决定与理由（append-only bullet，`supersedes:` 机制） | DECISIONS.md |
-| `agent-trail/TASKS.md` | 待办与状态（含 Completed/Blocked 终态语义） | queue.json 的轻量文件版 |
+| `session-trail/PROJECT.md` | 项目状态：现在处于什么状态、下一步 | PROJECT_STATE.md |
+| `session-trail/DECISIONS.md` | 决定与理由（append-only bullet，`supersedes:` 机制） | DECISIONS.md |
+| `session-trail/TASKS.md` | 待办与状态（含 Completed/Blocked 终态语义） | queue.json 的轻量文件版 |
 
 ### 2.1 读取与展示
 - 扫描时读取（不进正文索引，独立解析）；控制台项目详情/交接简报展示
@@ -63,7 +63,7 @@ Orbital 的 `RECAP_CAP_BYTES`（60KB）+ `handoff_budget_bytes`（按接收线�
 - 需 ACP 会话存活；one-shot 通道不支持（如实降级）
 
 ### 2.4 诚实边界
-- 各 agent 原生记忆（CLAUDE.md/AGENTS.md）**不迁移不改写**——三件套是 agent-trail 层的项目记忆，与原生约定共存（简报里两者都列）
+- 各 agent 原生记忆（CLAUDE.md/AGENTS.md）**不迁移不改写**——三件套是 session-trail 层的项目记忆，与原生约定共存（简报里两者都列）
 
 ---
 
@@ -105,7 +105,7 @@ Orbital 的 `RECAP_CAP_BYTES`（60KB）+ `handoff_budget_bytes`（按接收线�
 
 ## 明确不做（与定位冲突）
 
-- 管理层编排器（manager loop + sub-agent 派发树）：agent-trail 是轻量工作台，不接管 agent 循环
+- 管理层编排器（manager loop + sub-agent 派发树）：session-trail 是轻量工作台，不接管 agent 循环
 - 静默自动升级 / 全自主模式
 - 云 relay 远程监督、WSS 隧道（本地优先原则）
 - PTY 屏幕抓取兜底（无协议的 agent 保持"跳回终端"诚实降级）

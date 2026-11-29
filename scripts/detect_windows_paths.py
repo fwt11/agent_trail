@@ -14,7 +14,7 @@
   python detect_session_paths.py snapshot   # 仅保存基线快照
   python detect_session_paths.py diff       # 与基线对比，输出报告
 
-报告默认写到 %USERPROFILE%\\.agent-trail\\path-report.txt，把这份文件
+报告默认写到 %USERPROFILE%\\.session-trail\\path-report.txt，把这份文件
 发回来即可。
 """
 
@@ -257,7 +257,7 @@ def diff_report(before: dict, after: dict, out_path: Path) -> str:
 
 
 def main(argv: list[str]) -> int:
-    state_dir = HOME / ".agent-trail"
+    state_dir = HOME / ".session-trail"
     baseline_path = Path(os.environ.get("TEMP") or state_dir) / "session-snapshot-baseline.json"
     report_path = state_dir / "path-report.txt"
     mode = argv[1] if len(argv) > 1 else "all"

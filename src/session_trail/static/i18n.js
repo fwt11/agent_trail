@@ -1,7 +1,7 @@
 "use strict";
 
 /* Agent 足迹 i18n：zh-CN / en 双语字典 + 文案应用。
- * 语言解析顺序：URL ?lang= → localStorage("agent-trail.lang")
+ * 语言解析顺序：URL ?lang= → localStorage("session-trail.lang")
  *   → navigator.language（zh* → zh-CN，其余 → en）。
  * 本文件在 app.js 之前同步加载；后端消息键（launcher/server 返回的
  * message 键）以 "backend." 前缀收录，未知键原样返回。 */
@@ -96,7 +96,7 @@ const I18N_DICT = {
     "chat.config_auto": "自动",
     "chat.agent_missing_hint": "未在 PATH 中检测到该 CLI",
     "chat.attach": "＋ 附件",
-    "update.badge_hint": "有新版本可用（当前 {current}），托盘菜单或 agent-trail update 可升级",
+    "update.badge_hint": "有新版本可用（当前 {current}），托盘菜单或 session-trail update 可升级",
     "handoff.button": "交接给其他 Agent →",
     "handoff.title": "交接给其他 Agent",
     "handoff.desc": "生成交接简报与全量对话记录，派生一个由目标 agent 接管的新线程。",
@@ -192,7 +192,7 @@ const I18N_DICT = {
     "toast.refresh_failed": "刷新失败，请检查本地服务状态。",
     "toast.resume_sent": "已发起终端，请在原工具中确认会话。",
     "toast.resume_failed": "无法发起恢复；目录或原工具可能不可用。请查看本地服务状态。",
-    "error.no_key": "此标签页没有访问密钥。请从终端启动 agent-trail serve，并打开它输出的完整链接。",
+    "error.no_key": "此标签页没有访问密钥。请从终端启动 session-trail serve，并打开它输出的完整链接。",
     "error.init_failed": "控制台初始化失败。请确认本地服务和访问链接有效。",
     "backend.session_not_found": "找不到对应的本地会话",
     "backend.session_source_missing": "源记录已缺失，无法恢复",
@@ -202,7 +202,7 @@ const I18N_DICT = {
     "backend.resume.cli_not_found": "未在 PATH 中找到原工具，未启动终端",
     "backend.resume.invalid_args": "恢复参数无效，未启动终端",
     "backend.resume.terminal_config_invalid": "终端参数配置无效",
-    "backend.resume.no_terminal": "未找到可用终端，请配置 AGENT_TRAIL_TERMINAL",
+    "backend.resume.no_terminal": "未找到可用终端，请配置 SESSION_TRAIL_TERMINAL",
     "backend.resume.launch_failed": "终端启动失败，请检查终端配置",
     "backend.resume.launch_ok": "已发起，请在原工具中确认恢复结果",
   },
@@ -295,7 +295,7 @@ const I18N_DICT = {
     "chat.config_auto": "Auto",
     "chat.agent_missing_hint": "CLI not found in PATH",
     "chat.attach": "+ Attach",
-    "update.badge_hint": "A new version is available (current {current}); upgrade from the tray menu or agent-trail update",
+    "update.badge_hint": "A new version is available (current {current}); upgrade from the tray menu or session-trail update",
     "handoff.button": "Hand off to another agent →",
     "handoff.title": "Hand off to another agent",
     "handoff.desc": "Generates a brief and a full transcript, then derives a new thread for the target agent to continue.",
@@ -391,7 +391,7 @@ const I18N_DICT = {
     "toast.refresh_failed": "Refresh failed. Check the local service status.",
     "toast.resume_sent": "Terminal launched. Confirm the session in the original tool.",
     "toast.resume_failed": "Could not launch resume; the directory or original tool may be unavailable. Check the local service status.",
-    "error.no_key": "This tab has no access key. Start agent-trail serve from a terminal and open the full URL it prints.",
+    "error.no_key": "This tab has no access key. Start session-trail serve from a terminal and open the full URL it prints.",
     "error.init_failed": "Console initialization failed. Make sure the local service and access link are valid.",
     "backend.session_not_found": "No matching local session",
     "backend.session_source_missing": "Source record missing; cannot resume",
@@ -401,7 +401,7 @@ const I18N_DICT = {
     "backend.resume.cli_not_found": "Original tool not found in PATH; terminal not launched",
     "backend.resume.invalid_args": "Invalid resume arguments; terminal not launched",
     "backend.resume.terminal_config_invalid": "Invalid terminal argument configuration",
-    "backend.resume.no_terminal": "No usable terminal found; configure AGENT_TRAIL_TERMINAL",
+    "backend.resume.no_terminal": "No usable terminal found; configure SESSION_TRAIL_TERMINAL",
     "backend.resume.launch_failed": "Terminal launch failed. Check the terminal configuration",
     "backend.resume.launch_ok": "Launched. Confirm the resume result in the original tool",
   },
@@ -410,11 +410,11 @@ const I18N_DICT = {
 function i18nResolveLocale() {
   const fromUrl = new URLSearchParams(window.location.search).get("lang");
   if (fromUrl && I18N_DICT[fromUrl]) {
-    try { window.localStorage.setItem("agent-trail.lang", fromUrl); } catch (error) { /* 隐私模式 */ }
+    try { window.localStorage.setItem("session-trail.lang", fromUrl); } catch (error) { /* 隐私模式 */ }
     return fromUrl;
   }
   try {
-    const stored = window.localStorage.getItem("agent-trail.lang");
+    const stored = window.localStorage.getItem("session-trail.lang");
     if (stored && I18N_DICT[stored]) return stored;
   } catch (error) { /* 隐私模式 */ }
   const language = (navigator.languages && navigator.languages[0]) || navigator.language || "";
@@ -466,7 +466,7 @@ function i18nApplyStatic() {
 function i18nWireSwitcher() {
   for (const button of document.querySelectorAll("#lang-switch [data-lang]")) {
     button.addEventListener("click", () => {
-      try { window.localStorage.setItem("agent-trail.lang", button.dataset.lang); } catch (error) { /* 隐私模式 */ }
+      try { window.localStorage.setItem("session-trail.lang", button.dataset.lang); } catch (error) { /* 隐私模式 */ }
       window.location.reload();
     });
   }

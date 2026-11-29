@@ -223,7 +223,7 @@ async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
     headers: {
-      "X-Agent-Trail-Key": apiKey,
+      "X-Session-Trail-Key": apiKey,
       ...(options.body ? { "Content-Type": "application/json" } : {}),
       ...options.headers,
     },
@@ -872,7 +872,7 @@ async function openSessionFromSearch(hit) {
 // ---- 视图切换 ----
 
 function switchView(view) {
-  try { window.localStorage.setItem("agent-trail.view", view); } catch (error) { /* 隐私模式 */ }
+  try { window.localStorage.setItem("session-trail.view", view); } catch (error) { /* 隐私模式 */ }
   document.getElementById("view-timeline").hidden = view !== "timeline";
   document.getElementById("view-chat").hidden = view !== "chat";
   const skillsView = document.getElementById("view-skills");
@@ -1612,7 +1612,7 @@ async function sendPrompt() {
   chatState.streamAbort = abort;
   try {
     const response = await fetch(`/api/chat/stream?task=${encodeURIComponent(taskId)}`, {
-      headers: { "X-Agent-Trail-Key": apiKey },
+      headers: { "X-Session-Trail-Key": apiKey },
       signal: abort.signal,
     });
     const reader = response.body.getReader();
@@ -2026,8 +2026,8 @@ function bindControls() {
 async function initialize() {
   const params = new URLSearchParams(window.location.search);
   const urlKey = params.get("key");
-  if (urlKey) sessionStorage.setItem("agent-trail-key", urlKey);
-  apiKey = sessionStorage.getItem("agent-trail-key") || "";
+  if (urlKey) sessionStorage.setItem("session-trail-key", urlKey);
+  apiKey = sessionStorage.getItem("session-trail-key") || "";
   if (!apiKey) {
     document.getElementById("loading").hidden = true;
     document.getElementById("refresh-button").disabled = true;
@@ -2048,7 +2048,7 @@ async function initialize() {
   await Promise.all([loadFilterOptions(), loadTimeline()]);
   // 默认打开对话（AionUI 式工作台主视图）；记住用户上次的选择。
   let initialView = "chat";
-  try { initialView = window.localStorage.getItem("agent-trail.view") || "chat"; } catch (error) { /* 隐私模式 */ }
+  try { initialView = window.localStorage.getItem("session-trail.view") || "chat"; } catch (error) { /* 隐私模式 */ }
   if (initialView === "chat" && !state.workbench.chat_enabled) initialView = "timeline";
   switchView(initialView);
   window.setInterval(() => {

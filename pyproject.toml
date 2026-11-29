@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "session-trail"
-version = "0.8.1"
+version = "0.8.2"
 description = "Local agent workbench: a cross-agent session timeline plus in-app chat with your coding agents, all local-first"
 readme = "README.md"
 license = "MIT"
@@ -39,10 +39,10 @@ Issues = "https://github.com/fwt11/agent_trail/issues"
 tray = ["pystray>=0.19", "Pillow>=9.0", "pywebview>=5.0"]
 
 [project.scripts]
-session-trail = "agent_trail.cli:main"
+session-trail = "session_trail.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-agent_trail = ["static/*", "tray/*.png", "tray/*.template"]
+session_trail = ["static/*", "tray/*.png", "tray/*.template"]

@@ -34,22 +34,22 @@
 ## 文件地图
 
 - `pyproject.toml`：无运行时第三方依赖的包与命令入口。
-- `src/agent_trail/models.py`：通用会话、扫描状态、恢复计划和筛选类型。
-- `src/agent_trail/store.py`：本地元数据索引、去重、查询和源缺失标记。
-- `src/agent_trail/scanner.py`：适配器调度、指纹复用、错误隔离和周期扫描。
-- `src/agent_trail/adapters/`：每种 Agent 的发现、解析和恢复计划；`base.py` 定义契约。
-- `src/agent_trail/cli.py`、`__main__.py`：`scan`、`list`、`serve` 命令。
-- `src/agent_trail/server.py`：回环 HTTP、静态资源、API、令牌和 Origin 防护。
-- `src/agent_trail/launcher.py`：目录/CLI 校验、终端检测和结构化恢复计划执行。
-- `src/agent_trail/static/`：时间线、筛选、详情、适配器状态及恢复按钮。
+- `src/session_trail/models.py`：通用会话、扫描状态、恢复计划和筛选类型。
+- `src/session_trail/store.py`：本地元数据索引、去重、查询和源缺失标记。
+- `src/session_trail/scanner.py`：适配器调度、指纹复用、错误隔离和周期扫描。
+- `src/session_trail/adapters/`：每种 Agent 的发现、解析和恢复计划；`base.py` 定义契约。
+- `src/session_trail/cli.py`、`__main__.py`：`scan`、`list`、`serve` 命令。
+- `src/session_trail/server.py`：回环 HTTP、静态资源、API、令牌和 Origin 防护。
+- `src/session_trail/launcher.py`：目录/CLI 校验、终端检测和结构化恢复计划执行。
+- `src/session_trail/static/`：时间线、筛选、详情、适配器状态及恢复按钮。
 
 ### Task 1: 通用模型与本地元数据索引
 
 **Files:**
 - Create: `pyproject.toml`
-- Create: `src/agent_trail/__init__.py`
-- Create: `src/agent_trail/models.py`
-- Create: `src/agent_trail/store.py`
+- Create: `src/session_trail/__init__.py`
+- Create: `src/session_trail/models.py`
+- Create: `src/session_trail/store.py`
 
 **Interfaces:**
 - Produces: `ActivitySession`、`AdapterStatus`、`ScanResult`、`ResumePlan`、`SessionFilter` 数据类型。
@@ -58,12 +58,12 @@
 
 - [ ] **Step 1: 先运行行内模型验收，确认失败**
 
-Run: `PYTHONPATH=src python3 -c "from agent_trail.store import LocalStore"`
+Run: `PYTHONPATH=src python3 -c "from session_trail.store import LocalStore"`
 Expected: FAIL，`ModuleNotFoundError`。
 
 - [ ] **Step 2: 建立包入口和精确数据类型**
 
-在 `pyproject.toml` 声明 `agent-trail = agent_trail.cli:main`，运行时依赖为空。在 `models.py` 定义上述数据类；`title_source` 只允许 `native|fallback|missing`，`resume_kind` 只允许 `cli|deep_link|none`，适配器状态至少区分 `ok|unavailable|experimental|error|incompatible`。
+在 `pyproject.toml` 声明 `session-trail = session_trail.cli:main`，运行时依赖为空。在 `models.py` 定义上述数据类；`title_source` 只允许 `native|fallback|missing`，`resume_kind` 只允许 `cli|deep_link|none`，适配器状态至少区分 `ok|unavailable|experimental|error|incompatible`。
 
 - [ ] **Step 3: 实现 SQLite 元数据存储**
 
@@ -83,21 +83,21 @@ Expected: 退出码 0。
 ### Task 2: 适配器契约、扫描调度与基础 CLI
 
 **Files:**
-- Create: `src/agent_trail/adapters/base.py`
-- Create: `src/agent_trail/adapters/__init__.py`
-- Create: `src/agent_trail/scanner.py`
-- Create: `src/agent_trail/cli.py`
-- Create: `src/agent_trail/__main__.py`
+- Create: `src/session_trail/adapters/base.py`
+- Create: `src/session_trail/adapters/__init__.py`
+- Create: `src/session_trail/scanner.py`
+- Create: `src/session_trail/cli.py`
+- Create: `src/session_trail/__main__.py`
 
 **Interfaces:**
 - Consumes: Task 1 的模型与 `LocalStore`。
 - Produces: `BaseAdapter.source`、`BaseAdapter.adapter_version`、`BaseAdapter.discover() -> AdapterStatus`、`BaseAdapter.status() -> AdapterStatus`、`BaseAdapter.scan(previous_fingerprint: str | None, now: datetime) -> ScanResult`、`BaseAdapter.resume_plan(session: ActivitySession) -> ResumePlan`。
 - Produces: `ScanService.scan_all() -> list[AdapterStatus]`、`ScanService.run_forever(interval_seconds: int = 30) -> None`。
-- Produces: `default_adapters(home: Path) -> list[BaseAdapter]` 和 CLI `agent-trail [--home PATH] [--data-dir PATH] scan|list|serve`；本任务只要求 `scan`、`list` 可运行，后续任务补充适配器和 `serve`。
+- Produces: `default_adapters(home: Path) -> list[BaseAdapter]` 和 CLI `session-trail [--home PATH] [--data-dir PATH] scan|list|serve`；本任务只要求 `scan`、`list` 可运行，后续任务补充适配器和 `serve`。
 
 - [ ] **Step 1: 验证 CLI 尚不存在**
 
-Run: `PYTHONPATH=src python3 -m agent_trail scan`
+Run: `PYTHONPATH=src python3 -m session_trail scan`
 Expected: FAIL，模块或入口不存在。
 
 - [ ] **Step 2: 实现扫描事务边界**
@@ -106,11 +106,11 @@ Expected: FAIL，模块或入口不存在。
 
 - [ ] **Step 3: 实现 CLI 与空注册表**
 
-`scan` 输出每个来源的状态、记录数和耗时；`list` 输出 JSON Lines，字段仅限通用元数据。`--home` 默认 `Path.home()`，`--data-dir` 默认 `~/.agent-trail`，索引文件名为 `index.sqlite`。
+`scan` 输出每个来源的状态、记录数和耗时；`list` 输出 JSON Lines，字段仅限通用元数据。`--home` 默认 `Path.home()`，`--data-dir` 默认 `~/.session-trail`，索引文件名为 `index.sqlite`。
 
 - [ ] **Step 4: 验证空调度和重复扫描**
 
-Run: `PYTHONPATH=src python3 -m agent_trail --data-dir /tmp/agent-trail-empty-check scan && PYTHONPATH=src python3 -m agent_trail --data-dir /tmp/agent-trail-empty-check list`
+Run: `PYTHONPATH=src python3 -m session_trail --data-dir /tmp/session-trail-empty-check scan && PYTHONPATH=src python3 -m session_trail --data-dir /tmp/session-trail-empty-check list`
 Expected: 第一条成功且适配器数为 0，第二条无会话输出、退出码 0。再次运行 `scan`，不得产生重复记录或错误。
 
 - [ ] **Step 5: 验证适配器异常隔离**
@@ -122,10 +122,10 @@ Expected: 所有断言通过。
 ### Task 3: Kimi Code 与 CodeBuddy 文件适配器
 
 **Files:**
-- Create: `src/agent_trail/adapters/jsonl_utils.py`
-- Create: `src/agent_trail/adapters/kimi_code.py`
-- Create: `src/agent_trail/adapters/codebuddy.py`
-- Modify: `src/agent_trail/adapters/__init__.py`
+- Create: `src/session_trail/adapters/jsonl_utils.py`
+- Create: `src/session_trail/adapters/kimi_code.py`
+- Create: `src/session_trail/adapters/codebuddy.py`
+- Modify: `src/session_trail/adapters/__init__.py`
 
 **Interfaces:**
 - Consumes: Task 2 的 `BaseAdapter`、扫描结果和注册表。
@@ -146,19 +146,19 @@ Kimi 联合 `session_index.jsonl` 与 `state.json`，只取 `title` 和时间，
 
 - [ ] **Step 4: 真实扫描并验证能力**
 
-Run: `PYTHONPATH=src python3 -m agent_trail --home ~ --data-dir /tmp/agent-trail-file-check scan`
+Run: `PYTHONPATH=src python3 -m session_trail --home ~ --data-dir /tmp/session-trail-file-check scan`
 Expected: 两个适配器至少一个能导入真实记录；每条 Kimi/CodeBuddy 记录有稳定 ID、目录和时间，CodeBuddy 不伪造标题；重复扫描 `changed=False`，记录数不翻倍。
 
 - [ ] **Step 5: 用行内检查验证无正文落库**
 
-查询 `/tmp/agent-trail-file-check/index.sqlite` 的表结构和 `ActivitySession` 序列化字段，断言不存在正文相关字段；对 CodeBuddy 的 `resume_plan` 断言命令参数分别等于 `("codebuddy", "--resume", session_id)`，目录保持原值。
+查询 `/tmp/session-trail-file-check/index.sqlite` 的表结构和 `ActivitySession` 序列化字段，断言不存在正文相关字段；对 CodeBuddy 的 `resume_plan` 断言命令参数分别等于 `("codebuddy", "--resume", session_id)`，目录保持原值。
 
 ### Task 4: Pi 与 DeepSeek Harness 适配器
 
 **Files:**
-- Create: `src/agent_trail/adapters/pi.py`
-- Create: `src/agent_trail/adapters/deepseek_harness.py`
-- Modify: `src/agent_trail/adapters/__init__.py`
+- Create: `src/session_trail/adapters/pi.py`
+- Create: `src/session_trail/adapters/deepseek_harness.py`
+- Modify: `src/session_trail/adapters/__init__.py`
 
 **Interfaces:**
 - Consumes: Task 2 契约和 Task 3 JSONL 元数据工具。
@@ -166,7 +166,7 @@ Expected: 两个适配器至少一个能导入真实记录；每条 Kimi/CodeBud
 
 - [ ] **Step 1: 先验证注册表缺少新来源**
 
-Run: `PYTHONPATH=src python3 -c "from pathlib import Path; from agent_trail.adapters import default_adapters; print([a.source for a in default_adapters(Path('~'))])"`
+Run: `PYTHONPATH=src python3 -c "from pathlib import Path; from session_trail.adapters import default_adapters; print([a.source for a in default_adapters(Path('~'))])"`
 Expected: 不含 `pi`、`deepseek-harness`。
 
 - [ ] **Step 2: 实现 Pi 元数据聚合**
@@ -179,16 +179,16 @@ Expected: 不含 `pi`、`deepseek-harness`。
 
 - [ ] **Step 4: 真实扫描与脱敏验证**
 
-Run: `PYTHONPATH=src python3 -m agent_trail --home ~ --data-dir /tmp/agent-trail-more-files-check scan`
+Run: `PYTHONPATH=src python3 -m session_trail --home ~ --data-dir /tmp/session-trail-more-files-check scan`
 Expected: 真实来源可读时导入记录；DeepSeek 标题来自 `derived.title`，Pi 无原生名称时为 fallback；输出和本地索引不含消息正文。
 
 ### Task 5: MiniMax Code 与 ZCode SQLite 适配器
 
 **Files:**
-- Create: `src/agent_trail/adapters/sqlite_utils.py`
-- Create: `src/agent_trail/adapters/minimax_code.py`
-- Create: `src/agent_trail/adapters/zcode.py`
-- Modify: `src/agent_trail/adapters/__init__.py`
+- Create: `src/session_trail/adapters/sqlite_utils.py`
+- Create: `src/session_trail/adapters/minimax_code.py`
+- Create: `src/session_trail/adapters/zcode.py`
+- Modify: `src/session_trail/adapters/__init__.py`
 
 **Interfaces:**
 - Consumes: Task 2 契约。
@@ -209,7 +209,7 @@ MiniMax 从 `local_runtime_sessions`、项目和已有 diff 表取标题、目�
 
 - [ ] **Step 4: 真实扫描并验证源库只读与降级**
 
-Run: `PYTHONPATH=src python3 -m agent_trail --home ~ --data-dir /tmp/agent-trail-sqlite-check scan`
+Run: `PYTHONPATH=src python3 -m session_trail --home ~ --data-dir /tmp/session-trail-sqlite-check scan`
 Expected: 可读时导入 MiniMax/ZCode 元数据；ZCode 的 `resume_kind` 全为 `none`，MiniMax 恢复计划为 `("mcode", "--session", session_id)`。
 
 - [ ] **Step 5: 验证坏 Schema 不阻塞其他适配器**
@@ -219,10 +219,10 @@ Expected: 可读时导入 MiniMax/ZCode 元数据；ZCode 的 `resume_kind` 全�
 ### Task 6: OpenCode、Codex 与实验性 Claude Code 适配器
 
 **Files:**
-- Create: `src/agent_trail/adapters/opencode.py`
-- Create: `src/agent_trail/adapters/codex.py`
-- Create: `src/agent_trail/adapters/claude_code.py`
-- Modify: `src/agent_trail/adapters/__init__.py`
+- Create: `src/session_trail/adapters/opencode.py`
+- Create: `src/session_trail/adapters/codex.py`
+- Create: `src/session_trail/adapters/claude_code.py`
+- Modify: `src/session_trail/adapters/__init__.py`
 
 **Interfaces:**
 - Consumes: Task 2 契约、Task 3 JSONL 工具、Task 5 SQLite 工具。
@@ -244,15 +244,15 @@ Expected: 可读时导入 MiniMax/ZCode 元数据；ZCode 的 `resume_kind` 全�
 
 用行内临时 OpenCode 数据让同一 ID 同时出现在 DB 与 JSON，断言只产生一条且优先 DB。随后运行：
 
-Run: `PYTHONPATH=src python3 -m agent_trail --home ~ --data-dir /tmp/agent-trail-all-check scan`
+Run: `PYTHONPATH=src python3 -m session_trail --home ~ --data-dir /tmp/session-trail-all-check scan`
 Expected: OpenCode/Codex 真实记录不重复，Codex 标题来自 `threads.title`；本机 Claude 无可验证数据时不产生虚假记录或恢复能力。
 
 ### Task 7: 带访问令牌的本地 HTTP API 与扫描调度
 
 **Files:**
-- Create: `src/agent_trail/server.py`
-- Modify: `src/agent_trail/cli.py`
-- Modify: `src/agent_trail/scanner.py`
+- Create: `src/session_trail/server.py`
+- Modify: `src/session_trail/cli.py`
+- Modify: `src/session_trail/scanner.py`
 
 **Interfaces:**
 - Consumes: `LocalStore`、`ScanService`、`SessionFilter` 和全部适配器。
@@ -266,7 +266,7 @@ Expected: OpenCode/Codex 真实记录不重复，Codex 标题来自 `threads.tit
 
 - [ ] **Step 2: 实现回环服务与令牌校验**
 
-用 `ThreadingHTTPServer` 和 `secrets.token_urlsafe(32)`；Host 只接受实际监听的本机地址，禁止 DNS rebinding。API 通过 `X-Agent-Trail-Key` 接收令牌，POST 校验 `Origin` 的 scheme/host/port；响应添加 `Cache-Control: no-store` 和基础安全头。
+用 `ThreadingHTTPServer` 和 `secrets.token_urlsafe(32)`；Host 只接受实际监听的本机地址，禁止 DNS rebinding。API 通过 `X-Session-Trail-Key` 接收令牌，POST 校验 `Origin` 的 scheme/host/port；响应添加 `Cache-Control: no-store` 和基础安全头。
 
 - [ ] **Step 3: 实现查询与刷新接口**
 
@@ -283,10 +283,10 @@ Expected: OpenCode/Codex 真实记录不重复，Codex 标题来自 `threads.tit
 ### Task 8: 跨 Agent 时间线网页
 
 **Files:**
-- Create: `src/agent_trail/static/index.html`
-- Create: `src/agent_trail/static/styles.css`
-- Create: `src/agent_trail/static/app.js`
-- Modify: `src/agent_trail/server.py`
+- Create: `src/session_trail/static/index.html`
+- Create: `src/session_trail/static/styles.css`
+- Create: `src/session_trail/static/app.js`
+- Modify: `src/session_trail/server.py`
 
 **Interfaces:**
 - Consumes: Task 7 API；页面从首次完整 URL 的 `key` 取得令牌，后续只放 `sessionStorage` 和请求头。
@@ -313,10 +313,10 @@ Expected: 所有操作在真实页面完成，控制台无未处理异常。
 ### Task 9: 原会话恢复与整体验收
 
 **Files:**
-- Create: `src/agent_trail/launcher.py`
-- Modify: `src/agent_trail/server.py`
-- Modify: `src/agent_trail/static/app.js`
-- Modify: `src/agent_trail/cli.py`
+- Create: `src/session_trail/launcher.py`
+- Modify: `src/session_trail/server.py`
+- Modify: `src/session_trail/static/app.js`
+- Modify: `src/session_trail/cli.py`
 
 **Interfaces:**
 - Consumes: 适配器 `resume_plan`、存储中的单个 `ActivitySession`、Task 7 POST 防护。
@@ -345,6 +345,6 @@ Expected: 所有操作在真实页面完成，控制台无未处理异常。
 
 - [ ] **Step 6: 执行完整交付验收**
 
-依次运行 `python3 -m compileall -q src`、一次全量真实扫描和 Task 7–9 的 API/UI/恢复检查。检查本地索引与日志没有正文或凭据；检查 ZCode 只读降级、Claude 实验状态、缺失目录和损坏来源。删除本次验证创建的 `/tmp/agent-trail-*-check` 临时索引，保留用户正式数据。
+依次运行 `python3 -m compileall -q src`、一次全量真实扫描和 Task 7–9 的 API/UI/恢复检查。检查本地索引与日志没有正文或凭据；检查 ZCode 只读降级、Claude 实验状态、缺失目录和损坏来源。删除本次验证创建的 `/tmp/session-trail-*-check` 临时索引，保留用户正式数据。
 
 Expected: 设计文档第 12 节可验证项目全部通过；未通过项明确降级或报告，不宣称完成。

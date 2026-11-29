@@ -8,4 +8,4 @@ Icon=@ICON@
 Terminal=false
 Categories=Development;Utility;
 Keywords=agent;workbench;chat;timeline;trail;coding-agent;kimi;claude;codex;opencode;minimax;codebuddy;zcode;
-StartupWMClass=agent-trail
+StartupWMClass=session-trail

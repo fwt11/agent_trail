@@ -2,8 +2,8 @@
 """Agent 足迹 — 系统托盘壳（Linux / GI）。
 
 以子进程方式管理 `session-trail serve`，在内嵌 WebKit 窗口中展示控制台，
-并在系统托盘（StatusNotifierItem）提供菜单。本文件不 import agent_trail：
-可执行文件经 PATH 或环境变量 AGENT_TRAIL_BIN 解析，因此壳可以运行在带
+并在系统托盘（StatusNotifierItem）提供菜单。本文件不 import session_trail：
+可执行文件经 PATH 或环境变量 SESSION_TRAIL_BIN 解析，因此壳可以运行在带
 GI 绑定的系统 Python 上（python3-gi + gir1.2-ayatanaappindicator3-0.1
 + gir1.2-webkit2-4.1），而后端继续使用任意装有 session-trail 的解释器。
 
@@ -51,7 +51,7 @@ def _unlock_fd(fd: int) -> None:
         msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
 
 def _detect_locale() -> str:
-    override = os.environ.get("AGENT_TRAIL_LANG")
+    override = os.environ.get("SESSION_TRAIL_LANG")
     if override:
         return "zh-CN" if override.lower().startswith("zh") else "en"
     for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
@@ -67,7 +67,7 @@ STRINGS = {
     "zh-CN": {
         "app.title": "Agent 足迹",
         "app.tooltip": "跨 Agent 的工作足迹时间线",
-        "status.no_agent": "状态：未找到 session-trail（请安装或设置 AGENT_TRAIL_BIN）",
+        "status.no_agent": "状态：未找到 session-trail（请安装或设置 SESSION_TRAIL_BIN）",
         "status.running": "状态：运行中 · 127.0.0.1:{port}",
         "status.starting": "状态：启动中…",
         "status.crashed": "状态：异常退出（已自动重试 {n} 次）",
@@ -96,7 +96,7 @@ STRINGS = {
     "en": {
         "app.title": "Agent Trail",
         "app.tooltip": "Cross-agent work timeline",
-        "status.no_agent": "Status: session-trail not found (install it or set AGENT_TRAIL_BIN)",
+        "status.no_agent": "Status: session-trail not found (install it or set SESSION_TRAIL_BIN)",
         "status.running": "Status: running · 127.0.0.1:{port}",
         "status.starting": "Status: starting…",
         "status.crashed": "Status: exited unexpectedly ({n} automatic retries)",
@@ -140,7 +140,7 @@ def resolve_cli_command() -> list[str]:
 
     PATH 上的 console_scripts 优先（验证其解释器存活——editable 安装
     的 shim 依赖创建它的 venv，venv 消失即死链）；随后用户 bin 常见
-    位置；都不稳时用当前解释器 `-m agent_trail`（只依赖解释器本身）。
+    位置；都不稳时用当前解释器 `-m session_trail`（只依赖解释器本身）。
     """
     found = shutil.which("session-trail")
     if found and Path(found).is_file():
@@ -170,7 +170,7 @@ def resolve_cli_command() -> list[str]:
                 return [str(candidate)]
         except OSError:
             continue
-    return [sys.executable, "-m", "agent_trail"]
+    return [sys.executable, "-m", "session_trail"]
 # 单实例"再显示一次"请求文件：desktop 图标第二次点击时，新进程发现
 # 托盘已在运行，写此文件后退出；运行中的托盘轮询到即打开控制台窗口。
 SHOW_REQUEST_PATH = Path.home() / ".session-trail" / "tray.show"
@@ -206,7 +206,7 @@ def _looks_executable(path: str) -> bool:
 
 
 # ---- 应用内升级（PyPI）------------------------------------------------
-# 每日一次检查 PyPI 最新版本（仅版本号元数据，可 AGENT_TRAIL_NO_UPDATE_CHECK
+# 每日一次检查 PyPI 最新版本（仅版本号元数据，可 SESSION_TRAIL_NO_UPDATE_CHECK
 # 关闭）；升级必须用户从菜单显式触发，编排为 停 serve → pip/pipx 升级 →
 # 重启 serve。托盘自身重启后才完全生效（菜单提供重启项）。
 
@@ -330,12 +330,12 @@ class TrailCore:
         stability_seconds: float = 300.0,
     ) -> None:
         # serve 的拉起命令不依赖 PATH：executable 未显式给出（或给出的路径
-        # 无效）时，退到 [sys.executable, -m, agent_trail]——托盘进程自己能
+        # 无效）时，退到 [sys.executable, -m, session_trail]——托盘进程自己能
         # 跑，serve 就能跑（重执行场景的 PYTHONPATH 会被子进程继承）。
         self.executable = executable
         if self.executable is not None and not _looks_executable(self.executable):
             self.executable = None
-        self._env_bin = os.environ.get("AGENT_TRAIL_BIN")
+        self._env_bin = os.environ.get("SESSION_TRAIL_BIN")
         if self._env_bin is not None and not _looks_executable(self._env_bin):
             self._env_bin = None
         self.on_event = on_event or (lambda event: None)
@@ -356,13 +356,13 @@ class TrailCore:
 
     @property
     def available(self) -> bool:
-        return True  # 至少有 [sys.executable, -m agent_trail] 兜底
+        return True  # 至少有 [sys.executable, -m session_trail] 兜底
 
     def _serve_command(self) -> list[str]:
         for candidate in (self.executable, self._env_bin):
             if candidate and _looks_executable(candidate):
                 return [candidate, "serve", "--no-browser"]
-        return [sys.executable, "-m", "agent_trail", "serve", "--no-browser"]
+        return [sys.executable, "-m", "session_trail", "serve", "--no-browser"]
 
     def start(self, *, reset_attempts: bool = True) -> bool:
         with self._lock:
@@ -422,7 +422,7 @@ class TrailCore:
             data=b"{}",
             method="POST",
             headers={
-                "X-Agent-Trail-Key": key,
+                "X-Session-Trail-Key": key,
                 "Origin": base,
                 "Content-Type": "application/json",
             },
@@ -793,7 +793,7 @@ def run_gtk(icon_path: Path, show: bool = False) -> int:
             self.update_menu()
 
         @staticmethod
-        def _agent_trail_bin() -> str:
+        def _session_trail_bin() -> str:
             return shutil.which("session-trail") or sys.argv[0]
 
         def refresh_now(self, *_args) -> None:
@@ -1017,7 +1017,7 @@ def run_web(icon_path: Path, show: bool = False) -> int:
             threading.Timer(2.0, lambda: os._exit(0)).start()  # 循环卡死的兜底
 
         @staticmethod
-        def _agent_trail_bin() -> str:
+        def _session_trail_bin() -> str:
             return shutil.which("session-trail") or sys.argv[0]
 
         # -- 核心事件（子线程触发；pywebview 的窗口操作内部自带跨线程代理）------
@@ -1074,14 +1074,14 @@ def _reexec_with_system_python(argv: list[str], guard: "SingleInstance | None" =
     """当前解释器缺 GI 绑定时，改用带 gi 的系统 Python 重执行自己。
 
     通过 PYTHONPATH 把包所在目录传给目标解释器（对 pip 正常安装和
-    editable 源码布局都成立）；AGENT_TRAIL_TRAY_REEXEC 防止重执行环。
+    editable 源码布局都成立）；SESSION_TRAIL_TRAY_REEXEC 防止重执行环。
     """
-    if os.environ.get("AGENT_TRAIL_TRAY_REEXEC"):
+    if os.environ.get("SESSION_TRAIL_TRAY_REEXEC"):
         return None
     candidates = ["/usr/bin/python3", "/usr/local/bin/python3", shutil.which("python3")]
-    # 包含 agent_trail 包的目录（site-packages 或 editable 的 src/）
-    import agent_trail
-    package_root = str(Path(agent_trail.__file__).resolve().parents[1])
+    # 包含 session_trail 包的目录（site-packages 或 editable 的 src/）
+    import session_trail
+    package_root = str(Path(session_trail.__file__).resolve().parents[1])
     seen = set()
     for candidate in candidates:
         if not candidate or candidate in seen or not Path(candidate).is_file():
@@ -1094,7 +1094,7 @@ def _reexec_with_system_python(argv: list[str], guard: "SingleInstance | None" =
         if probe.returncode != 0:
             continue
         env = dict(os.environ)
-        env["AGENT_TRAIL_TRAY_REEXEC"] = "1"
+        env["SESSION_TRAIL_TRAY_REEXEC"] = "1"
         existing = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = (
             package_root + os.pathsep + existing if existing else package_root
@@ -1103,7 +1103,7 @@ def _reexec_with_system_python(argv: list[str], guard: "SingleInstance | None" =
             guard.release()  # 父进程缺 gi 不运行 GUI，锁必须让给重执行的子进程
         emit({"event": "tray_reexec", "python": candidate})
         # argv 不含子命令词（cli 层已剥离），重执行时补回
-        return subprocess.call([candidate, "-m", "agent_trail", "tray", *argv], env=env)
+        return subprocess.call([candidate, "-m", "session_trail", "tray", *argv], env=env)
     return None
 
 
@@ -1112,12 +1112,6 @@ def main(argv: list[str] | None = None) -> int:
     from ..pathenv import augment_process_path
 
     augment_process_path()
-    try:
-        from ..project_memory import migrate_legacy_storage
-
-        migrate_legacy_storage()  # 命令更名配套：一次性搬 ~/.agent-trail
-    except Exception:
-        pass
     # pythonw（无控制台）下 stdout/stderr 是 None，print 会炸——接到日志文件
     if sys.stdout is None:
         sys.stdout = open(LOG_PATH, "a", encoding="utf-8", errors="replace")
@@ -1161,7 +1155,7 @@ def main(argv: list[str] | None = None) -> int:
         if pythonw.is_file():
             DETACHED_PROCESS, CREATE_NO_WINDOW = 0x00000008, 0x08000000
             subprocess.Popen(
-                [str(pythonw), "-m", "agent_trail", "tray", *replay, "--foreground"],
+                [str(pythonw), "-m", "session_trail", "tray", *replay, "--foreground"],
                 creationflags=DETACHED_PROCESS | CREATE_NO_WINDOW, close_fds=True,
             )
             return 0

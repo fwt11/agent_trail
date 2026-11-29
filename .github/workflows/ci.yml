@@ -35,13 +35,13 @@ jobs:
           wheel = glob.glob("dist/*.whl")[0]
           names = zipfile.ZipFile(wheel).namelist()
           required = [
-              "agent_trail/static/index.html",
-              "agent_trail/static/i18n.js",
-              "agent_trail/static/app.js",
-              "agent_trail/tray/icon.png",
-              "agent_trail/tray/desktop.template",
-              "agent_trail/tray/app.py",
-              "agent_trail/tray/sni.py",
+              "session_trail/static/index.html",
+              "session_trail/static/i18n.js",
+              "session_trail/static/app.js",
+              "session_trail/tray/icon.png",
+              "session_trail/tray/desktop.template",
+              "session_trail/tray/app.py",
+              "session_trail/tray/sni.py",
           ]
           missing = [item for item in required if item not in names]
           assert not missing, f"missing from wheel: {missing}"
@@ -56,8 +56,8 @@ jobs:
           python - <<'PY'
           import os, sys, tempfile, time
           from pathlib import Path
-          from agent_trail.watcher import create_watcher, PollingWatcher
-          from agent_trail.launcher import TerminalLauncher
+          from session_trail.watcher import create_watcher, PollingWatcher
+          from session_trail.launcher import TerminalLauncher
 
           # 轮询后端行为（三平台同一实现）
           with tempfile.TemporaryDirectory() as tmp:
@@ -76,7 +76,7 @@ jobs:
               w.stop()
 
           # 平台后端选择
-          from agent_trail.watcher import SourceWatcher
+          from session_trail.watcher import SourceWatcher
           if sys.platform.startswith("linux"):
               assert isinstance(create_watcher([(Path(tmp) / "x", True)], lambda: None), SourceWatcher)
           else:
@@ -112,23 +112,23 @@ jobs:
           from datetime import datetime, timezone
           from pathlib import Path
 
-          from agent_trail.adapters.chat_parsers import CHAT_BACKENDS, _opencode_parse, _kimi_parse
-          from agent_trail.adapters.base import BaseAdapter
-          from agent_trail.adapters import default_adapters
-          from agent_trail.adapters.kimi_code import KimiCodeAdapter
-          from agent_trail.adapters.codex import CodexAdapter
-          from agent_trail.adapters.claude_code import ClaudeCodeAdapter
-          from agent_trail.adapters.opencode import OpenCodeAdapter
-          from agent_trail.adapters.zcode import ZCodeAdapter
-          from agent_trail.adapters.minimax_code import MiniMaxCodeAdapter
-          from agent_trail.adapters.codebuddy import CodeBuddyAdapter
-          from agent_trail.adapters.pi import PiAdapter
-          from agent_trail.chat import ChatManager
-          from agent_trail.content import ContentIndexer
-          from agent_trail.models import ActivitySession, ConversationMessage
-          from agent_trail.scanner import ScanService
-          from agent_trail.server import LocalServer
-          from agent_trail.store import LocalStore
+          from session_trail.adapters.chat_parsers import CHAT_BACKENDS, _opencode_parse, _kimi_parse
+          from session_trail.adapters.base import BaseAdapter
+          from session_trail.adapters import default_adapters
+          from session_trail.adapters.kimi_code import KimiCodeAdapter
+          from session_trail.adapters.codex import CodexAdapter
+          from session_trail.adapters.claude_code import ClaudeCodeAdapter
+          from session_trail.adapters.opencode import OpenCodeAdapter
+          from session_trail.adapters.zcode import ZCodeAdapter
+          from session_trail.adapters.minimax_code import MiniMaxCodeAdapter
+          from session_trail.adapters.codebuddy import CodeBuddyAdapter
+          from session_trail.adapters.pi import PiAdapter
+          from session_trail.chat import ChatManager
+          from session_trail.content import ContentIndexer
+          from session_trail.models import ActivitySession, ConversationMessage
+          from session_trail.scanner import ScanService
+          from session_trail.server import LocalServer
+          from session_trail.store import LocalStore
 
           def fake_session(source, sid, locator, updated="2026-01-01T00:00:00+00:00"):
               return ActivitySession(source=source, session_id=sid, workdir=str(Path.cwd()),
@@ -491,7 +491,7 @@ jobs:
                   print("acp full-loop OK")
 
           # 8) 附件：resource_link 构建 + 上传落盘 + 回显防穿越
-          from agent_trail.chat import _content_blocks, save_upload
+          from session_trail.chat import _content_blocks, save_upload
           blocks = _content_blocks("看图", [{"kind": "path", "name": "a.png", "path": "/tmp/a.png", "mime": "image/png"}])
           assert blocks[0] == {"type": "text", "text": "看图"}
           assert blocks[1]["type"] == "resource_link" and blocks[1]["uri"] == "file:///tmp/a.png"
@@ -509,10 +509,10 @@ jobs:
               key = server.key
               rel = saved.relative_to(Path(tmp)).as_posix()
               from urllib.parse import quote as _quote
-              req = urllib.request.Request(f"{base}/api/chat/file?name={_quote(rel)}", headers={"X-Agent-Trail-Key": key})
+              req = urllib.request.Request(f"{base}/api/chat/file?name={_quote(rel)}", headers={"X-Session-Trail-Key": key})
               assert urllib.request.urlopen(req, timeout=5).read() == b"\x89PNG-data"
               try:
-                  traversal = urllib.request.Request(f"{base}/api/chat/file?name=../i.sqlite", headers={"X-Agent-Trail-Key": key})
+                  traversal = urllib.request.Request(f"{base}/api/chat/file?name=../i.sqlite", headers={"X-Session-Trail-Key": key})
                   urllib.request.urlopen(traversal, timeout=5)
               except urllib.error.HTTPError as error:
                   assert error.code in (400, 403), error.code
@@ -523,7 +523,7 @@ jobs:
           print("attachment checks OK")
 
           # 9) PyPI 检查与升级计划（不外呼：仅比较/缓存/环境检测）
-          from agent_trail import update as _upd
+          from session_trail import update as _upd
           assert _upd._version_tuple("0.10.0") > _upd._version_tuple("0.9.9")
           assert _upd._version_tuple("0.6.0rc1") >= _upd._version_tuple("0.6.0")
           assert _upd.has_update("0.4.0", "0.6.0") and not _upd.has_update("0.6.0", "0.3.3")
@@ -537,7 +537,7 @@ jobs:
           assert _plan is None or (_plan["kind"] in ("pip", "pipx") and _plan["cmd"])
 
           # 10) 桌面启动 PATH 补全
-          from agent_trail.pathenv import augment_process_path
+          from session_trail.pathenv import augment_process_path
           with tempfile.TemporaryDirectory() as tmp:
               fake_bin = Path(tmp) / "bin"
               fake_bin.mkdir()
@@ -550,8 +550,8 @@ jobs:
               assert augment_process_path(extra_dirs=(str(fake_bin),)) == []  # 幂等
 
           # 10) 会话交接：素材组装 + 派生线程 + 种子附件
-          from agent_trail.handoff import build_handoff
-          from agent_trail.adapters.zcode import ZCodeAdapter
+          from session_trail.handoff import build_handoff
+          from session_trail.adapters.zcode import ZCodeAdapter
           with tempfile.TemporaryDirectory() as tmp:
               data_dir = Path(tmp) / "data"
               store = LocalStore(data_dir / "index.sqlite")
@@ -568,7 +568,7 @@ jobs:
               assert "# 任务交接：" in result.brief and "继续写 presets.js" in result.brief, result.brief[:400]
               assert "未完成的修改" in result.brief
               # 正文走 codex rollout（其真实载体）验证 transcript 组装
-              from agent_trail.adapters.codex import CodexAdapter
+              from session_trail.adapters.codex import CodexAdapter
               rollout = Path(tmp) / "r.jsonl"
               rollout.write_text('{"type":"response_item","timestamp":"2026-01-01T00:00:00Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"一半的工作记录"}]}}\n', encoding="utf-8")
               cx_session = fake_session("codex", "cx1", str(rollout))
@@ -623,13 +623,13 @@ jobs:
               manager.close_all()
               store.close()
           # 10.1) 第一期补强：源记录路径清单 / 字节预算 / 润色回退
-          from agent_trail.handoff import build_handoff as _bh, MAX_TRANSCRIPT_CHARS
+          from session_trail.handoff import build_handoff as _bh, MAX_TRANSCRIPT_CHARS
           # 路径清单：zcode locator（todo 库）应出现在简报的源记录段
           assert "## 源记录路径" in result.brief and str(db) in result.brief, result.brief[:600]
           assert result.stats["source_paths"] >= 1
           # 预算溢出：大量小消息下 transcript 受控、保首条用户消息、有省略说明
           big_session = fake_session("codex", "cx_big", str(rollout))
-          from agent_trail.models import ConversationContent, ConversationMessage
+          from session_trail.models import ConversationContent, ConversationMessage
           big_messages = [
               ConversationMessage(role="user" if i % 2 == 0 else "assistant",
                                   text=f"消息{i}\n" + "填充" * 300,
@@ -650,7 +650,7 @@ jobs:
           _ = polish_result  # 结构已验，此处确认引用无异常
 
           # 10.2) 项目记忆三件套：初始化不覆盖 + 简报点名 + no_memory 开关
-          from agent_trail.project_memory import initialize_memory, read_memory, memory_dir, no_memory as _no_mem
+          from session_trail.project_memory import initialize_memory, read_memory, memory_dir, no_memory as _no_mem
           workdir2 = Path(tmp) / "proj2"; workdir2.mkdir()
           created_paths = initialize_memory(workdir2, "codex zs", result.brief)
           assert [p.name for p in created_paths] == ["PROJECT.md", "DECISIONS.md", "TASKS.md"]
@@ -659,14 +659,14 @@ jobs:
           again = initialize_memory(workdir2, "again", "")
           assert again == []  # 不覆盖已有
           assert (memory_dir(workdir2) / "TASKS.md").is_file()
-          # AGENT_TRAIL_NO_MEMORY 开关
-          os.environ["AGENT_TRAIL_NO_MEMORY"] = "1"
+          # SESSION_TRAIL_NO_MEMORY 开关
+          os.environ["SESSION_TRAIL_NO_MEMORY"] = "1"
           assert _no_mem()
-          del os.environ["AGENT_TRAIL_NO_MEMORY"]
+          del os.environ["SESSION_TRAIL_NO_MEMORY"]
           assert not _no_mem()
 
           # 10.3) 目录感知盘点 + 记忆桥（原生内容保留/幂等注入）
-          from agent_trail.project_memory import sync_native_memory as _sync, read_memory as _rmem
+          from session_trail.project_memory import sync_native_memory as _sync, read_memory as _rmem
           _wd2 = Path(tmp) / "proj2"; _wd2.mkdir(exist_ok=True)
           (_wd2 / "AGENTS.md").write_text("# 原生约定\n\n用户原始内容。", encoding="utf-8")
           _actions = _sync(_wd2)
@@ -677,15 +677,15 @@ jobs:
           assert ((_wd2 / "AGENTS.md").read_text(encoding="utf-8").count("session-trail:project-memory begin") == 1)
           # 三件套旧目录兼容读取（独立目录避开 10.2 已建的新三件套）
           _legacy_wd = Path(tmp) / "legacy_wd"; _legacy_wd.mkdir()
-          (_legacy_wd / "agent-trail").mkdir()
-          (_legacy_wd / "agent-trail" / "PROJECT.md").write_text("# 旧记忆", encoding="utf-8")
+          (_legacy_wd / "session-trail").mkdir()
+          (_legacy_wd / "session-trail" / "PROJECT.md").write_text("# 旧记忆", encoding="utf-8")
           assert "旧记忆" in _rmem(_legacy_wd).project
           print("workdir awareness + memory bridge OK")
 
           print("handoff checks OK")
 
           # 11) 技能：扫描/安装/移除（fake HOME）
-          from agent_trail import skills as _skills
+          from session_trail import skills as _skills
           with tempfile.TemporaryDirectory() as tmp:
               home = Path(tmp)
               src = home / "hub" / "demo"
@@ -712,8 +712,8 @@ jobs:
           print("skills checks OK")
 
           # 12) 额度感知：事实模型/快照过期失效/避让/隔离（离线，不外呼）
-          from agent_trail.adapters.chat_parsers import CHAT_BACKENDS as _CB
-          from agent_trail.quota import note_rate_limit_event as _nrl, snapshot as _qs, prefer_not_limited as _pnl
+          from session_trail.adapters.chat_parsers import CHAT_BACKENDS as _CB
+          from session_trail.quota import note_rate_limit_event as _nrl, snapshot as _qs, prefer_not_limited as _pnl
           _parser = _CB["claude-code"].create_parser()
           _parser('{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}}}')
           assert _parser('{"type":"rate_limit_event","raw":{"unifiedWindows":{"five_hour":{"utilization":1.0,"resets_at":9999999999},"seven_day":{"utilization":0.67,"resets_at":1799999999}}}}') is None
@@ -734,9 +734,9 @@ jobs:
           # 13) 前端引用完整性：显式清单防"调用加了、定义漏加"的回归
           # （v0.7.0 曾发生 quotaBadge 有调用无定义，导致胶囊区空白）
           import re as _re
-          _app = (Path(__file__).parent / "src" / "agent_trail" / "static" / "app.js")
+          _app = (Path(__file__).parent / "src" / "session_trail" / "static" / "app.js")
           if not _app.is_file():
-              _app = Path("src/agent_trail/static/app.js")
+              _app = Path("src/session_trail/static/app.js")
           _src = _app.read_text(encoding="utf-8")
           for _fn in (
               "quotaBadge", "loadChatCapabilities", "loadChatThreads",
@@ -750,7 +750,7 @@ jobs:
           print("app.js reference integrity OK")
 
           # 14) zcode ACP 通道：ZCODE_BIN 发现 + npx 命令构建（离线）
-          from agent_trail.adapters.chat_parsers import CHAT_BACKENDS as _CB2, _zcode_cjs_candidates, _zcode_bin_env
+          from session_trail.adapters.chat_parsers import CHAT_BACKENDS as _CB2, _zcode_cjs_candidates, _zcode_bin_env
           _zc = _CB2["zcode"]
           assert _zc.executable == "zcode"
           _bin = _zcode_bin_env()
@@ -776,10 +776,10 @@ jobs:
           python -m venv .smoke-venv
           if [ "$RUNNER_OS" = "Windows" ]; then
             PIP=.smoke-venv/Scripts/pip.exe
-            EXE=.smoke-venv/Scripts/agent-trail.exe
+            EXE=.smoke-venv/Scripts/session-trail.exe
           else
             PIP=.smoke-venv/bin/pip
-            EXE=.smoke-venv/bin/agent-trail
+            EXE=.smoke-venv/bin/session-trail
           fi
           "$PIP" install --quiet dist/*.whl
           "$EXE" --help > /dev/null
