@@ -365,7 +365,7 @@ jobs:
                   store = LocalStore(Path(tmp) / "i.sqlite")
                   adapters = default_adapters(Path.home())
                   ScanService(store, adapters).scan_all()
-                  manager = ChatManager(store, adapters)
+                  manager = ChatManager(store, adapters, probe_configs=False)
                   thread = manager.create_thread("codex", str(tmp), None)
                   task_id = manager.start_turn(thread.id, "hello")
                   task = manager.subscribe(task_id)
@@ -389,7 +389,7 @@ jobs:
               adapters = default_adapters(Path.home())
               scanner = ScanService(store, adapters)
               scanner.scan_all()
-              server = LocalServer(store, scanner, chat=ChatManager(store, adapters))
+              server = LocalServer(store, scanner, chat=ChatManager(store, adapters, probe_configs=False))
               base = server.start()
               base = base.split("/?")[0]
               for path in ("/api/chat/stream?task=x", "/api/search?q=x", "/api/session/messages?source=codex&session_id=x"):
@@ -454,7 +454,7 @@ jobs:
                   os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
                   store = LocalStore(Path(tmp) / "i.sqlite")
                   adapters = default_adapters(Path.home())
-                  manager = ChatManager(store, adapters)
+                  manager = ChatManager(store, adapters, probe_configs=False)
                   caps = {c["source"]: c for c in manager.capabilities()}
                   assert caps["kimi-code"]["acp"] is True
                   thread = manager.create_thread("kimi-code", str(tmp), None)

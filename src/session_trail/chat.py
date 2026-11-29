@@ -140,11 +140,15 @@ class ChatManager:
         adapters: list[BaseAdapter],
         uploads_dir: str | Path | None = None,
         memory_enabled: bool = True,
+        probe_configs: bool = True,
     ) -> None:
         self.store = store
         self.adapters = list(adapters)
         self.uploads_dir = Path(uploads_dir) if uploads_dir else None
         self.memory_enabled = memory_enabled
+        # 单元测试置 False：stub 隔离环境里探测真实 agent 会串台
+        # （stub codex 在 PATH 上会让 acp_command_builder 误判可用）。
+        self.probe_configs = probe_configs
         self.data_dir = self.uploads_dir.parent if self.uploads_dir else None
         self._turns: dict[str, _TurnBase] = {}
         self._acp_clients: dict[str, tuple[AcpClient, float]] = {}
@@ -286,13 +290,19 @@ class ChatManager:
                 self._prefetching.discard(source)
 
     def prefetch_all_configs(self) -> None:
-        """serve 启动后串行预取全部可用 agent 的配置（每个约 1-3 秒）。
+        """serve 启动后串行补齐缺失来源的配置缓存（每个约 1-3 秒）。
 
-        起始页对每个 agent 都即时给出模型/思考/模式 chips；agent 升级
-        （configOptions 变化，如 kimi 2.9 新增模型表）后重启 serve 即刷新。
+        只补空缺：已缓存的来源不再探测（启动零开销，也避免每次开机
+        重复 npx 拉包）；agent 升级后的刷新由选中该 agent 时的后台
+        config-refresh 完成（前端 3.5 秒后对比换新）。
         """
+        if not self.probe_configs:
+            return
+
         def _work() -> None:
             for source, backend in CHAT_BACKENDS.items():
+                if self._config_cache.get(source):
+                    continue  # 已有缓存：启动不重复探测
                 if backend.resolve_executable() is None:
                     continue
                 command = backend.resolve_acp_command()
