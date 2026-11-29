@@ -141,6 +141,19 @@ def main(argv: list[str] | None = None) -> int:
                 uploads_dir=args.data_dir / "chat_uploads",
                 memory_enabled=memory_enabled,
             )
+            # serve 启动时强制刷新一次更新检查（绕过一天缓存），让
+            # "发布后 24 小时内看不到提示"的盲区消失。失败静默。
+            import threading as _threading
+
+            def _refresh_update_cache() -> None:
+                try:
+                    from . import update as _update
+
+                    _update.latest_version(args.data_dir.expanduser(), force=True)
+                except Exception:
+                    pass
+
+            _threading.Thread(target=_refresh_update_cache, daemon=True).start()
             server = LocalServer(store, scanner, port=args.port, indexer=indexer, chat=chat)
             url = server.start()
             print(url, flush=True)
