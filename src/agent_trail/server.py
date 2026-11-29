@@ -418,6 +418,25 @@ class LocalServer:
             "transcript_path": created["transcript_path"],
         }
 
+    def _chat_agent(self, payload: Any) -> tuple[int, dict[str, Any]]:
+        if self.chat is None:
+            return 409, {"status": "unavailable", "message": "chat disabled"}
+        if not isinstance(payload, dict):
+            raise ValueError("invalid request")
+        thread_id = payload.get("thread_id")
+        if not isinstance(thread_id, str) or not thread_id or len(thread_id) > 128:
+            raise ValueError("invalid thread reference")
+        new_source = payload.get("agent")
+        if not isinstance(new_source, str) or not new_source or len(new_source) > 100:
+            raise ValueError("invalid agent")
+        try:
+            thread = self.chat.set_thread_agent(thread_id, new_source)
+        except ChatError as error:
+            return 409, {"status": "unavailable", "message": str(error)}
+        from dataclasses import asdict as _asdict
+
+        return 200, {"thread": _asdict(thread)}
+
     def _chat_settings(self, payload: Any) -> tuple[int, dict[str, Any]]:
         if self.chat is None:
             return 409, {"status": "unavailable", "message": "chat disabled"}
@@ -663,13 +682,14 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "/api/skills/remove": self.app._skills_remove,
             }
             self._post_json(path, handlers[path], CHAT_BODY_MAX)
-        elif path in ("/api/chat/new", "/api/chat/cancel", "/api/chat/settings", "/api/chat/approvals/decision", "/api/chat/handoff"):
+        elif path in ("/api/chat/new", "/api/chat/cancel", "/api/chat/settings", "/api/chat/approvals/decision", "/api/chat/handoff", "/api/chat/agent"):
             handlers = {
                 "/api/chat/new": self.app._chat_new,
                 "/api/chat/cancel": self.app._chat_cancel,
                 "/api/chat/settings": self.app._chat_settings,
                 "/api/chat/approvals/decision": self.app._chat_approval_decision,
                 "/api/chat/handoff": self.app._chat_handoff,
+                "/api/chat/agent": self.app._chat_agent,
             }
             self._post_json(path, handlers[path], CHAT_BODY_MAX)
         elif path == "/api/chat/send":

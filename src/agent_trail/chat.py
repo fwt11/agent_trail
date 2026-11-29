@@ -175,9 +175,25 @@ class ChatManager:
         ]
 
     def thread_config(self, thread_id: str) -> list[dict]:
-        """活跃 ACP 会话的 configOptions（模型/思考强度/模式选择器数据源）。"""
+        """该线程的 configOptions（模型/思考强度/模式选择器数据源）。
+
+        活跃会话直接读；无活跃会话时惰性重建（与发消息同一链路），
+        保证托盘重启/空闲回收后 chips 依然可得。
+        """
         client = self._acp_client(thread_id)
-        return client.config_options if client is not None else []
+        if client is not None:
+            return client.config_options
+        thread = self.store.get_thread(thread_id)
+        if thread is None:
+            return []
+        backend = CHAT_BACKENDS.get(thread.source)
+        if backend is None or backend.resolve_acp_command() is None:
+            return []
+        try:
+            client = self._ensure_acp_client(thread, backend.resolve_acp_command())
+            return client.config_options
+        except AcpError:
+            return []
 
     def source_config(self, source: str) -> list[dict]:
         """该来源最近一次会话的 configOptions 缓存（起始页用）。"""
@@ -468,6 +484,39 @@ class ChatManager:
                     )
         text = "\n".join(p for p in parts if p).strip()
         return text or None
+
+    def set_thread_agent(self, thread_id: str, new_source: str) -> ChatThread:
+        """把现有线程切换到另一个 agent 继续对话（额度用完/换工具场景）。
+
+        历史消息保留；ACP 会话与原生 session 引用重置（不同 agent 的
+        会话存储互不相通）；下一条消息起由新 agent 接手，它可通过
+        thread_messages 看到全部历史。
+        """
+        from .quota import prefer_not_limited
+
+        thread = self.store.get_thread(thread_id)
+        if thread is None:
+            raise ChatError("thread not found")
+        backend = CHAT_BACKENDS.get(new_source)
+        if backend is None:
+            raise ChatError("chat unsupported for target source")
+        if backend.resolve_executable() is None:
+            raise ChatError(f"{backend.executable} not found")
+        if self.data_dir:
+            fallback = prefer_not_limited([new_source], self.data_dir)
+            if fallback is None:
+                raise ChatError(f"{new_source} is currently rate-limited")
+        # 旧 ACP 会话关闭（不再需要）
+        with self._acp_lock:
+            old_client = self._acp_clients.pop(thread_id, None)
+        if old_client is not None:
+            old_client[0].close()
+        self.store.set_thread_acp_session(thread_id, None)
+        self.store.set_thread_session_ref(thread_id, None)
+        # 保留 config 中与 agent 无关的部分；清空 model（各家模型名不同）
+        self.store.set_thread_settings(thread_id, {"model": "", "thinking": "", "mode": ""})
+        updated = self.store.get_thread(thread_id)
+        return updated
 
     def set_thread_settings(self, thread_id: str, values: dict[str, str]) -> None:
         thread = self.store.get_thread(thread_id)

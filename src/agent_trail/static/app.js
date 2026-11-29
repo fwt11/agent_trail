@@ -725,10 +725,14 @@ function snippetToHtml(snippet) {
   return escapeHtml(snippet).replaceAll("&lt;mark&gt;", "<mark>").replaceAll("&lt;/mark&gt;", "</mark>");
 }
 
-function makeMessageNode(role, html, { streaming = false } = {}) {
+function makeMessageNode(role, html, { streaming = false, agent = null } = {}) {
   const node = element("div", `chat-msg role-${role}${streaming ? " is-streaming" : ""}`);
   const meta = element("div", "chat-msg-meta");
   meta.append(element("span", "chat-msg-role", t(`chat.role_${role}`) || role));
+  // assistant 消息带发出它的 agent 图标（一个项目多 agent 交错时一眼分清）
+  if (role === "assistant" && agent) {
+    meta.append(makeToolMark(agent));
+  }
   node.append(meta, element("div", "md-body"));
   node.querySelector(".md-body").innerHTML = html;
   return node;
@@ -1043,7 +1047,7 @@ async function selectThread(threadId) {
   chatState.stepsNode = null;
   document.getElementById("chat-approvals").replaceChildren();
   for (const message of result.messages) {
-    const node = makeMessageNode(message.role, markdownToHtml(message.text));
+    const node = makeMessageNode(message.role, markdownToHtml(message.text), { agent: thread.source });
     container.append(node);
     if (message.attachments && message.attachments.length) {
       renderMessageAttachments(node, message.attachments, { previewByUrl: true });
@@ -1053,6 +1057,44 @@ async function selectThread(threadId) {
   document.getElementById("chat-send").disabled = false;
   updateComposerPlaceholder();
   loadThreadConfig(thread).catch(() => {});
+  renderAgentSwitch(thread);
+}
+
+// 线程内换 Agent（额度用完/换工具场景）：历史保留，新 agent 接手
+function renderAgentSwitch(thread) {
+  const wrap = document.getElementById("chat-agent-switch");
+  if (!wrap) return;
+  const select = document.getElementById("chat-agent-switch-select");
+  select.replaceChildren();
+  const candidates = chatState.agents.filter(
+    (agent) => agent.available && agent.source !== thread.source,
+  );
+  if (!candidates.length) { wrap.hidden = true; return; }
+  wrap.hidden = false;
+  select.append(new Option(t("chat.switch_to"), ""));
+  for (const agent of candidates) {
+    select.append(new Option(sourceLabel(agent.source), agent.source));
+  }
+  select.addEventListener("change", async () => {
+    const target = select.value;
+    if (!target) return;
+    select.disabled = true;
+    try {
+      await api("/api/chat/agent", {
+        method: "POST",
+        body: JSON.stringify({ thread_id: thread.id, agent: target }),
+      });
+      showToast(t("chat.agent_switched", { agent: sourceLabel(target) }));
+      const systemNote = element("div", "chat-error", t("chat.agent_switched_note", { agent: sourceLabel(target) }));
+      systemNote.classList.add("chat-switch-note");
+      document.getElementById("chat-messages").append(systemNote);
+      await selectThread(thread.id);
+    } catch (error) {
+      showToast(error.payload?.message ? tb(error.payload.message) : t("chat.switch_failed"));
+    } finally {
+      select.disabled = false;
+    }
+  });
 }
 
 async function createThread() {
@@ -1476,7 +1518,11 @@ function handleChatEvent(event) {
   if (event.type === "text" && event.text) {
     settleThought();
     let bubble = container.querySelector(".chat-msg.is-streaming:last-of-type");
-    if (!bubble) bubble = appendStreamingBubble();
+    if (!bubble) {
+      const thread = chatState.threads.find((item) => item.id === chatState.activeThreadId);
+      bubble = makeMessageNode("assistant", "", { streaming: true, agent: thread ? thread.source : null });
+      container.append(bubble);
+    }
     const body = bubble.querySelector(".md-body");
     const previous = body.dataset.raw || "";
     const next = event.replace
