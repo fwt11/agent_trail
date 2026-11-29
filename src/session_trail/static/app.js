@@ -1296,7 +1296,16 @@ function updateComposerPlaceholder() {
 
 // ---- 文件夹选择器（服务端目录浏览；浏览器拿不到绝对路径，由本机服务代劳）----
 
-const fsState = { path: null, parent: null, mode: "dir", onChoose: null };
+const fsState = {
+  path: null,
+  parent: null,
+  mode: "dir",
+  onChoose: null,
+  // 隐藏文件显隐（记忆偏好；点开头的文件/目录默认折叠）
+  showHidden: (() => {
+    try { return window.localStorage.getItem("session-trail.fsHidden") === "1"; } catch (error) { return false; }
+  })(),
+};
 
 async function fsNavigate(path) {
   let result;
@@ -1306,18 +1315,26 @@ async function fsNavigate(path) {
     result = await api(`/api/fs/list${query}`);
   } catch (error) {
     showToast(t("fs.unreadable"));
+    // 地址栏手输的坏路径：回退到最后一个可用目录
+    const input = document.getElementById("fs-current");
+    if (input && fsState.path) input.value = fsState.path;
     return;
   }
   fsState.path = result.path;
   fsState.parent = result.parent;
-  document.getElementById("fs-current").textContent = result.path;
+  const currentInput = document.getElementById("fs-current");
+  if (currentInput) currentInput.value = result.path;
   document.getElementById("fs-up").disabled = !result.parent;
+  const entries = result.entries.filter(
+    (entry) => fsState.showHidden || !entry.name.startsWith("."),
+  );
   const list = document.getElementById("fs-list");
   list.replaceChildren();
-  if (!result.entries.length) {
-    list.append(element("p", "fs-empty", t("fs.empty")));
+  if (!entries.length) {
+    const emptyText = result.entries.length ? t("fs.hidden_only") : t("fs.empty");
+    list.append(element("p", "fs-empty", emptyText));
   }
-  for (const entry of result.entries) {
+  for (const entry of entries) {
     const row = element("button", `fs-entry${entry.is_dir ? "" : " fs-entry-file"}`);
     row.type = "button";
     row.append(
@@ -1376,6 +1393,28 @@ function bindFsDialog() {
   document.getElementById("fs-up").addEventListener("click", () => {
     if (fsState.parent) fsNavigate(fsState.parent).catch(() => {});
   });
+  const hiddenButton = document.getElementById("fs-hidden");
+  if (hiddenButton) {
+    const syncHidden = () => hiddenButton.setAttribute("aria-pressed", fsState.showHidden ? "true" : "false");
+    syncHidden();
+    hiddenButton.addEventListener("click", () => {
+      fsState.showHidden = !fsState.showHidden;
+      try { window.localStorage.setItem("session-trail.fsHidden", fsState.showHidden ? "1" : "0"); } catch (error) { /* 隐私模式 */ }
+      syncHidden();
+      fsNavigate(fsState.path).catch(() => {});
+    });
+  }
+  const currentInput = document.getElementById("fs-current");
+  if (currentInput) {
+    // 地址栏可手输：Enter 导航；~ 与相对路径由服务端归一化
+    currentInput.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      const target = currentInput.value.trim();
+      if (!target || target === fsState.path) return;
+      fsNavigate(target).catch(() => {});
+    });
+  }
   document.getElementById("fs-choose").addEventListener("click", () => {
     if (fsState.path) {
       document.getElementById("chat-workdir").value = fsState.path;
