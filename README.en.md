@@ -38,7 +38,7 @@ Data paths: Windows/macOS locations for the open-source CLIs are confirmed from 
 | Agent | Timeline | Messages | In-app chat | Resume | Notes |
 | --- | :-: | :-: | :-: | :-: | --- |
 | Kimi Code | ✅ | ✅ | ✅ | ✅ | chat `kimi -p --output-format stream-json` (verified on a real machine, `--session` resume supported) |
-| ZCode | ✅ | ✅ | ➖ | ➖ | bodies read from the CLI db message/part tables (confirmed on a real machine); the desktop app exposes no verifiable headless CLI yet |
+| ZCode | ✅ | ✅ | ✅ | ➖ | **ACP main path** via the community zcode-acp-server driving the official headless `zcode app-server --stdio` (zcode.cjs auto-discovered; verified on a real machine — streaming, session resume, approvals inherit the official harness); bodies read from the CLI db |
 | MiniMax Code | ✅ | ✅ | ➖ | ✅ | bodies read from `local_runtime_message_rows` (msg_type=1 display messages); resume `mcode --session <id>` verified |
 | CodeBuddy | ✅ | ✅ | ➖ | ✅ | bodies read from project JSONL; `ai-title` records serve as native titles; resume `codebuddy --resume <id>` verified |
 | OpenCode | ✅ | ✅ | ✅ | ✅ | chat `opencode run`; resume `opencode --session <id>`, verified |

@@ -172,6 +172,8 @@ class ChatBackend:
     acp_command_builder: Callable[[], tuple[str, ...] | None] | None = None
     # PATH 之外的可能安装目录（桌面会话进程只有系统 PATH）
     extra_dirs: tuple[str, ...] = field(default_factory=tuple)
+    # spawn 时注入的环境变量（如 ZCODE_BIN 指向桌面 App 内置的 zcode.cjs）
+    env_extra: dict[str, str] = field(default_factory=dict)
 
     def resolve_executable(self) -> str | None:
         return resolve_executable(self.executable, self.extra_dirs)
@@ -508,6 +510,73 @@ def _mcode_chat_backend() -> ChatBackend:
     )
 
 
+# --- zcode ------------------------------------------------------------
+# ZCode 桌面 App 不暴露 ACP 服务端，但社区适配器 zcode-acp-server
+# （william0wang/zcode-acp，npm）驱动官方无头 harness
+# `zcode app-server --stdio`（内置于桌面 App 的 glm/zcode.cjs）桥接为
+# ACP——继承会话恢复/交互审批/skills。PATH 上通常没有 zcode CLI，需要
+# 定位 zcode.cjs（AppImage 固定挂载 + deb/arch 安装路径）并让桥接层
+# 经 ZCODE_BIN 找到它。
+
+
+def _zcode_cjs_candidates() -> list[Path]:
+    home = Path.home()
+    appimage_mount = Path("/tmp/.mount_ZCode.uX95Lm")
+    mounts = sorted(Path("/tmp").glob(".mount_ZCode*/resources/glm/zcode.cjs"))
+    return [
+        *mounts,
+        Path("/opt/ZCode/resources/glm/zcode.cjs"),
+        Path("/usr/lib/zcode/glm/zcode.cjs"),
+        home / "Applications/ZCode/resources/glm/zcode.cjs",
+        home / ".local/share/ZCode/resources/glm/zcode.cjs",
+    ]
+
+
+def _zcode_bin_env() -> dict[str, str] | None:
+    """定位 zcode.cjs 并返回 ZCODE_BIN 注入的环境；找不到返回 None。"""
+    override = os.environ.get("ZCODE_BIN")
+    if override and Path(override).is_file():
+        return {"ZCODE_BIN": override}
+    for candidate in _zcode_cjs_candidates():
+        try:
+            if candidate.is_file():
+                return {"ZCODE_BIN": str(candidate)}
+        except OSError:
+            continue
+    return None
+
+
+def _zcode_acp_command() -> tuple[str, ...] | None:
+    """zcode ACP 通道：npx zcode-acp-server（需 Node）+ ZCODE_BIN 注入。
+
+    桥接层内部再启动官方 `zcode app-server --stdio`（ZCODE_BIN 指向
+    桌面 App 内置的 zcode.cjs）。Node/npx 任一缺失则返回 None（回退
+    跳回终端）。
+    """
+    env = _zcode_bin_env()
+    if env is None:
+        return None
+    node = resolve_executable("node")
+    if node is None:
+        return None
+    npx_path = Path(node).parent / "npx"
+    if not npx_path.is_file():
+        return None
+    return (str(npx_path), "-y", "zcode-acp-server")
+
+
+def _zcode_chat_backend() -> ChatBackend:
+    bin_env = _zcode_bin_env() or {}
+    return ChatBackend(
+        executable="zcode",
+        build_argv=lambda resume_ref: ["zcode"],
+        create_parser=_stateless(lambda raw: None),
+        prompt_via="argv",
+        acp_command_builder=_zcode_acp_command,
+        env_extra=bin_env,
+    )
+
+
 CHAT_BACKENDS: dict[str, ChatBackend] = {
     "claude-code": _claude_chat_backend(),
     "codex": _codex_chat_backend(),
@@ -515,4 +584,5 @@ CHAT_BACKENDS: dict[str, ChatBackend] = {
     "kimi-code": _kimi_chat_backend(),
     "minimax-code": _mcode_chat_backend(),
     "codebuddy": _codebuddy_chat_backend(),
+    "zcode": _zcode_chat_backend(),
 }
