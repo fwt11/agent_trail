@@ -1113,7 +1113,7 @@ async function selectThread(threadId) {
     workdirLine.title = thread.workdir;
     const icon = element("span", "chat-workdir-icon");
     icon.innerHTML = FOLDER_SVG;  // SVG 需 innerHTML 插入(textContent 会当纯文本)
-    workdirLine.append(icon, element("span", "chat-workdir-text", thread.workdir));
+    workdirLine.replaceChildren(icon, element("span", "chat-workdir-text", thread.workdir));
   } else {
     workdirLine.hidden = true;
   }
@@ -1306,42 +1306,47 @@ async function regenerateFrom(thread, userMsg) {
 }
 
 // 线程内换 Agent（额度用完/换工具场景）：历史保留，新 agent 接手
+// 换 Agent：点击按钮展开候选菜单（自定义弹层，点选才切换）——原生
+// select 在此处多次出现点击即触发/监听器堆叠的怪异行为，弃用。
 function renderAgentSwitch(thread) {
   const wrap = document.getElementById("chat-agent-switch");
   if (!wrap) return;
-  const select = document.getElementById("chat-agent-switch-select");
-  select.replaceChildren();
+  const button = document.getElementById("chat-agent-switch-button");
+  const menu = document.getElementById("chat-agent-switch-menu");
+  if (!button || !menu) return;
+  menu.replaceChildren();
   const candidates = chatState.agents.filter(
     (agent) => agent.available && agent.source !== thread.source,
   );
   if (!candidates.length) { wrap.hidden = true; return; }
   wrap.hidden = false;
-  select.append(new Option(t("chat.switch_to"), ""));
+  button.disabled = false;  // 每次渲染重置（上次切换的禁用态不残留）
   for (const agent of candidates) {
-    select.append(new Option(sourceLabel(agent.source), agent.source));
+    const entry = element("button", "agent-switch-item");
+    entry.type = "button";
+    entry.append(makeToolMark(agent.source), element("span", "", sourceLabel(agent.source)));
+    entry.addEventListener("click", async () => {
+      menu.hidden = true;
+      button.disabled = true;
+      try {
+        await api("/api/chat/agent", {
+          method: "POST",
+          body: JSON.stringify({ thread_id: thread.id, agent: agent.source }),
+        });
+        showToast(t("chat.agent_switched", { agent: sourceLabel(agent.source) }));
+        const systemNote = element("div", "chat-error", t("chat.agent_switched_note", { agent: sourceLabel(agent.source) }));
+        systemNote.classList.add("chat-switch-note");
+        document.getElementById("chat-messages").append(systemNote);
+        loadChatThreads().catch(() => {});
+        await selectThread(thread.id);
+      } catch (error) {
+        showToast(error.payload?.message ? tb(error.payload.message) : t("chat.switch_failed"));
+        button.disabled = false;
+      }
+    });
+    menu.append(entry);
   }
-  // onchange 属性赋值（而非 addEventListener）：本函数每次 selectThread
-  // 都会执行，叠加监听器会让一次选择触发 N 次切换请求 + N 条注入提示。
-  select.onchange = async () => {
-    const target = select.value;
-    if (!target) return;
-    select.disabled = true;
-    try {
-      await api("/api/chat/agent", {
-        method: "POST",
-        body: JSON.stringify({ thread_id: thread.id, agent: target }),
-      });
-      showToast(t("chat.agent_switched", { agent: sourceLabel(target) }));
-      const systemNote = element("div", "chat-error", t("chat.agent_switched_note", { agent: sourceLabel(target) }));
-      systemNote.classList.add("chat-switch-note");
-      document.getElementById("chat-messages").append(systemNote);
-      await selectThread(thread.id);
-    } catch (error) {
-      showToast(error.payload?.message ? tb(error.payload.message) : t("chat.switch_failed"));
-    } finally {
-      select.disabled = false;
-    }
-  };
+  button.onclick = () => { menu.hidden = !menu.hidden; };
 }
 
 async function createThread() {
@@ -2280,6 +2285,12 @@ function bindControls() {
     if (event.target === event.currentTarget) event.currentTarget.close();
   });
   document.getElementById("handoff-create").addEventListener("click", createHandoff);
+  document.addEventListener("click", (event) => {
+    const menu = document.getElementById("chat-agent-switch-menu");
+    if (menu && !menu.hidden && !event.target.closest("#chat-agent-switch")) {
+      menu.hidden = true;
+    }
+  });
   const fileDialog = document.getElementById("file-dialog");
   if (fileDialog) {
     document.getElementById("file-dialog-close").addEventListener("click", () => fileDialog.close());
