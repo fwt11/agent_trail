@@ -1150,7 +1150,9 @@ function renderAgentSwitch(thread) {
   for (const agent of candidates) {
     select.append(new Option(sourceLabel(agent.source), agent.source));
   }
-  select.addEventListener("change", async () => {
+  // onchange 属性赋值（而非 addEventListener）：本函数每次 selectThread
+  // 都会执行，叠加监听器会让一次选择触发 N 次切换请求 + N 条注入提示。
+  select.onchange = async () => {
     const target = select.value;
     if (!target) return;
     select.disabled = true;
@@ -1169,7 +1171,7 @@ function renderAgentSwitch(thread) {
     } finally {
       select.disabled = false;
     }
-  });
+  };
 }
 
 async function createThread() {
