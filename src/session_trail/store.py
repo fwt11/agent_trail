@@ -144,7 +144,7 @@ class LocalStore:
         )
         # ACP 通道（0.6.0）：线程级模式/模型/思考强度 + ACP 会话引用。
         # 旧库追加列，存在即跳过（SQLite 无 ADD COLUMN IF NOT EXISTS）。
-        for column in ("mode", "model", "thinking", "acp_session_id", "settings_json", "parent_ref"):
+        for column in ("mode", "model", "thinking", "acp_session_id", "settings_json", "parent_ref", "overlay_ref"):
             try:
                 self._connection.execute(
                     f"ALTER TABLE chat_threads ADD COLUMN {column} TEXT"
@@ -424,8 +424,8 @@ class LocalStore:
         with self._lock, self._connection:
             self._connection.execute(
                 "INSERT INTO chat_threads (id, source, title, workdir, created_at, updated_at, "
-                "session_ref, mode, model, thinking, acp_session_id, settings_json, parent_ref) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "session_ref, mode, model, thinking, acp_session_id, settings_json, parent_ref, overlay_ref) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     thread.id,
                     thread.source,
@@ -440,6 +440,7 @@ class LocalStore:
                     thread.acp_session_id,
                     json.dumps(thread.config, ensure_ascii=False) if thread.config else None,
                     thread.parent_ref,
+                    thread.overlay_ref or None,
                 ),
             )
 
@@ -447,7 +448,7 @@ class LocalStore:
         with self._lock:
             rows = self._connection.execute(
                 "SELECT id, source, title, workdir, created_at, updated_at, session_ref, "
-                "mode, model, thinking, acp_session_id, settings_json, parent_ref "
+                "mode, model, thinking, acp_session_id, settings_json, parent_ref, overlay_ref "
                 "FROM chat_threads ORDER BY updated_at DESC LIMIT ?",
                 (limit,),
             ).fetchall()
@@ -457,7 +458,7 @@ class LocalStore:
         with self._lock:
             row = self._connection.execute(
                 "SELECT id, source, title, workdir, created_at, updated_at, session_ref, "
-                "mode, model, thinking, acp_session_id, settings_json, parent_ref "
+                "mode, model, thinking, acp_session_id, settings_json, parent_ref, overlay_ref "
                 "FROM chat_threads WHERE id=?",
                 (thread_id,),
             ).fetchone()
@@ -581,6 +582,21 @@ class LocalStore:
                 parameters,
             )
 
+    def set_thread_source(self, thread_id: str, source: str) -> None:
+        """换 Agent 继续：持久化新 agent（此后回合走新后端）。"""
+        with self._lock, self._connection:
+            self._connection.execute(
+                "UPDATE chat_threads SET source=? WHERE id=?", (source, thread_id)
+            )
+
+    def set_thread_overlay(self, thread_id: str, overlay_ref: str) -> None:
+        """声明/更新线程的视图底层（JSON 字符串；空串表示无视图）。"""
+        with self._lock, self._connection:
+            self._connection.execute(
+                "UPDATE chat_threads SET overlay_ref=? WHERE id=?",
+                (overlay_ref or None, thread_id),
+            )
+
     def set_thread_acp_session(self, thread_id: str, acp_session_id: str | None) -> None:
         with self._lock, self._connection:
             self._connection.execute(
@@ -611,6 +627,7 @@ class LocalStore:
             acp_session_id=row["acp_session_id"],
             config=json.loads(row["settings_json"]) if row["settings_json"] else {},
             parent_ref=row["parent_ref"],
+            overlay_ref=row["overlay_ref"] or "",
         )
 
     # ---- ACP 工具审批 ----

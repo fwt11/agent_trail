@@ -265,9 +265,27 @@ class LocalServer:
         thread = self.store.get_thread(thread_id)
         if thread is None:
             raise ValueError("thread not found")
+        underlay: list[dict[str, Any]] = []
+        if thread.overlay_ref:
+            try:
+                from .handoff import collect_underlay
+
+                ref = json.loads(thread.overlay_ref)
+                layers = [item for item in (ref.get("layers") or []) if isinstance(item, dict)]
+                adapters = self.chat.adapters if self.chat is not None else []
+                for item in collect_underlay(self.store, adapters, layers, thread.workdir)[-200:]:
+                    underlay.append({
+                        "role": item.get("role") or "user",
+                        "text": item.get("text") or "",
+                        "source": item.get("source") or "",
+                        "timestamp": item.get("timestamp") or "",
+                    })
+            except (ValueError, json.JSONDecodeError):
+                underlay = []
         return {
             "thread": asdict(thread),
             "messages": [asdict(message) for message in self.store.thread_messages(thread_id)],
+            "underlay": underlay,
         }
 
     def _chat_new(self, payload: Any) -> tuple[int, dict[str, Any]]:
@@ -427,6 +445,55 @@ class LocalServer:
             "brief_path": created["brief_path"],
             "transcript_path": created["transcript_path"],
         }
+
+    def _chat_overlay(self, payload: Any) -> tuple[int, dict[str, Any]]:
+        if self.chat is None:
+            return 409, {"status": "unavailable", "message": "chat disabled"}
+        if not isinstance(payload, dict):
+            raise ValueError("invalid request")
+        target_source = payload.get("target_source")
+        if not isinstance(target_source, str) or not target_source or len(target_source) > 100:
+            raise ValueError("invalid target_source")
+        workdir = payload.get("workdir")
+        if not isinstance(workdir, str) or not workdir or len(workdir) > 1000:
+            raise ValueError("invalid workdir")
+        layers = payload.get("layers")
+        if layers is not None:
+            if not isinstance(layers, list) or len(layers) > 8:
+                raise ValueError("invalid layers")
+            for item in layers:
+                if not isinstance(item, dict) or item.get("kind") not in ("session", "thread"):
+                    raise ValueError("invalid layer kind")
+        title = payload.get("title")
+        if title is not None and (not isinstance(title, str) or len(title) > 100):
+            raise ValueError("invalid title")
+        try:
+            created = self.chat.create_overlay_thread(
+                target_source, workdir, layers=layers, title=title,
+            )
+        except ChatError as error:
+            return 409, {"status": "unavailable", "message": str(error)}
+        from dataclasses import asdict as _asdict
+
+        return 200, {
+            "thread": _asdict(created["thread"]),
+            "stats": created["stats"],
+            "overlay_path": created["overlay_path"],
+        }
+
+    def _chat_overlay_refresh(self, payload: Any) -> tuple[int, dict[str, Any]]:
+        if self.chat is None:
+            return 409, {"status": "unavailable", "message": "chat disabled"}
+        if not isinstance(payload, dict):
+            raise ValueError("invalid request")
+        thread_id = payload.get("thread_id")
+        if not isinstance(thread_id, str) or not thread_id or len(thread_id) > 128:
+            raise ValueError("invalid thread_id")
+        try:
+            result = self.chat.refresh_overlay(thread_id)
+        except ChatError as error:
+            return 409, {"status": "unavailable", "message": str(error)}
+        return 200, result
 
     def _chat_agent(self, payload: Any) -> tuple[int, dict[str, Any]]:
         if self.chat is None:
@@ -694,7 +761,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "/api/skills/remove": self.app._skills_remove,
             }
             self._post_json(path, handlers[path], CHAT_BODY_MAX)
-        elif path in ("/api/chat/new", "/api/chat/cancel", "/api/chat/settings", "/api/chat/approvals/decision", "/api/chat/handoff", "/api/chat/agent"):
+        elif path in ("/api/chat/new", "/api/chat/cancel", "/api/chat/settings", "/api/chat/approvals/decision", "/api/chat/handoff", "/api/chat/agent", "/api/chat/overlay", "/api/chat/overlay/refresh"):
             handlers = {
                 "/api/chat/new": self.app._chat_new,
                 "/api/chat/cancel": self.app._chat_cancel,
@@ -702,6 +769,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "/api/chat/approvals/decision": self.app._chat_approval_decision,
                 "/api/chat/handoff": self.app._chat_handoff,
                 "/api/chat/agent": self.app._chat_agent,
+                "/api/chat/overlay": self.app._chat_overlay,
+                "/api/chat/overlay/refresh": self.app._chat_overlay_refresh,
             }
             self._post_json(path, handlers[path], CHAT_BODY_MAX)
         elif path == "/api/chat/send":

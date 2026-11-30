@@ -430,7 +430,7 @@ class ChatManager:
         if session is not None:
             base_title = session.title or f"{session.source} 会话 {session.session_id[:12]}"
         else:
-            base_title = f"线程 {thread_title or ''}".strip() or "对话线程"
+            base_title = thread.title or "对话线程"
         title = f"[交接] {base_title}"
         now = utc_now()
         thread = ChatThread(
@@ -492,6 +492,113 @@ class ChatManager:
             "brief_path": str(brief_path),
             "transcript_path": str(transcript_path),
         }
+
+    def create_overlay_thread(
+        self,
+        target_source: str,
+        workdir: str | None,
+        layers: list[dict] | None = None,
+        title: str | None = None,
+    ) -> dict:
+        """会话视图：以其他 agent 在本目录的历史为只读底层派生新线程。
+
+        底层缺省自动收集（最近优先，≤5 层，排除目标 agent 自己——它能走
+        原生 resume）；合成上下文落盘并经种子消息 resource_link 注入；
+        overlay_ref 声明底层供 UI 混排与刷新。
+        """
+        from .handoff import auto_layers, build_overlay
+
+        backend = CHAT_BACKENDS.get(target_source)
+        if backend is None:
+            raise ChatError("chat unsupported for target source")
+        if backend.resolve_executable() is None:
+            raise ChatError(f"{backend.executable} not found")
+        directory = Path(workdir).expanduser() if workdir else Path.home()
+        if not directory.is_dir():
+            raise ChatError("workdir does not exist")
+        if layers is None:
+            layers = auto_layers(self.store, target_source, str(directory))
+        layers = [item for item in layers if item.get("kind") in ("session", "thread")]
+        if not layers:
+            raise ChatError("no underlay layers for this workdir")
+        result = build_overlay(self.store, self.adapters, layers, str(directory), target_source)
+
+        primary = layers[0]
+        parent_ref = (
+            f"{primary.get('source')}:{primary.get('session_id')}"
+            if primary.get("kind") == "session"
+            else None
+        )
+        now = utc_now()
+        base_title = (title or "").strip() or "项目视图"
+        overlay_json = json.dumps(
+            {"layers": layers, "materialized_at": result.stats.get("as_of")},
+            ensure_ascii=False,
+        )
+        thread = ChatThread(
+            id=uuid.uuid4().hex,
+            source=target_source,
+            title=f"[视图] {base_title}"[:TITLE_MAX_CHARS],
+            workdir=str(directory),
+            created_at=now,
+            updated_at=now,
+            parent_ref=parent_ref,
+            overlay_ref=overlay_json,
+        )
+        self.store.create_thread(thread)
+
+        uploads = (self.uploads_dir or Path.home() / ".session-trail" / "chat_uploads") / thread.id
+        uploads.mkdir(parents=True, exist_ok=True)
+        overlay_path = uploads / "overlay-context.md"
+        overlay_path.write_text(result.markdown, encoding="utf-8")
+
+        if self.memory_enabled:
+            try:
+                from .project_memory import initialize_memory, sync_native_memory
+
+                initialize_memory(directory, "会话视图", result.markdown[:400])
+                sync_native_memory(directory)
+            except OSError:
+                pass  # 记忆写入失败不阻断视图创建
+
+        prompt = (
+            "你接手了本项目。请先阅读附件 overlay-context.md（会话视图）：其中是其他"
+            "助手此前在本项目的历史对话，把它们当作自己的工作经历来理解。然后检查"
+            "工作区当前状态，继续推进。"
+        )
+        attachments = [
+            {"kind": "upload", "name": "overlay-context.md", "path": str(overlay_path), "mime": "text/markdown"},
+        ]
+        self.store.append_chat_message(thread.id, "user", prompt, utc_now(), attachments=attachments)
+        return {
+            "thread": thread,
+            "stats": {**result.stats, "layers_meta": layers},
+            "overlay_path": str(overlay_path),
+        }
+
+    def refresh_overlay(self, thread_id: str) -> dict:
+        """重新物化视图底层（源会话可能已增长）；返回统计。"""
+        from .handoff import build_overlay
+
+        thread = self.store.get_thread(thread_id)
+        if thread is None or not thread.overlay_ref:
+            raise ChatError("overlay not found")
+        try:
+            ref = json.loads(thread.overlay_ref)
+        except json.JSONDecodeError:
+            raise ChatError("overlay ref corrupted")
+        layers = [item for item in (ref.get("layers") or []) if item.get("kind") in ("session", "thread")]
+        if not layers:
+            raise ChatError("overlay has no layers")
+        result = build_overlay(self.store, self.adapters, layers, thread.workdir, thread.source)
+        uploads = (self.uploads_dir or Path.home() / ".session-trail" / "chat_uploads") / thread_id
+        uploads.mkdir(parents=True, exist_ok=True)
+        (uploads / "overlay-context.md").write_text(result.markdown, encoding="utf-8")
+        self.store.set_thread_overlay(thread_id, json.dumps(
+            {"layers": layers, "materialized_at": result.stats.get("as_of")},
+            ensure_ascii=False,
+        ))
+        return {"stats": result.stats}
 
     def _try_polish(self, source: str, session, fallback_brief: str) -> str | None:
         """让源 agent 自己为交接写一段状态总结（60s 超时；失败返回 None）。
@@ -566,9 +673,9 @@ class ChatManager:
     def set_thread_agent(self, thread_id: str, new_source: str) -> ChatThread:
         """把现有线程切换到另一个 agent 继续对话（额度用完/换工具场景）。
 
-        历史消息保留；ACP 会话与原生 session 引用重置（不同 agent 的
-        会话存储互不相通）；下一条消息起由新 agent 接手，它可通过
-        thread_messages 看到全部历史。
+        历史消息保留并自动物化为只读附件（自层注入），新 agent 首回合
+        即获得全部此前对话；ACP 会话与原生 session 引用重置（不同 agent
+        的会话存储互不相通），source 持久化为新 agent。
         """
         from .quota import prefer_not_limited
 
@@ -580,10 +687,13 @@ class ChatManager:
             raise ChatError("chat unsupported for target source")
         if backend.resolve_executable() is None:
             raise ChatError(f"{backend.executable} not found")
+        if new_source == thread.source:
+            return thread  # 重复切换同一 agent：无操作（避免堆叠接手提示）
         if self.data_dir:
             fallback = prefer_not_limited([new_source], self.data_dir)
             if fallback is None:
                 raise ChatError(f"{new_source} is currently rate-limited")
+        self.store.set_thread_source(thread_id, new_source)
         # 旧 ACP 会话关闭（不再需要）
         with self._acp_lock:
             old_client = self._acp_clients.pop(thread_id, None)
@@ -593,6 +703,34 @@ class ChatManager:
         self.store.set_thread_session_ref(thread_id, None)
         # 保留 config 中与 agent 无关的部分；清空 model（各家模型名不同）
         self.store.set_thread_settings(thread_id, {"model": "", "thinking": "", "mode": ""})
+        # 会话视图自层注入：线程历史从不发给模型，新 agent 的原生会话也没
+        # 有任何本线程上下文——把已有对话物化为只读附件，下一回合自动并入
+        # （start_turn 的种子并入会带上最后一条注入消息的附件）。
+        history = [
+            {"role": m.role, "text": m.text, "timestamp": m.created_at}
+            for m in self.store.thread_messages(thread_id)
+        ]
+        if history:
+            try:
+                from .handoff import _format_transcript
+
+                uploads = (self.uploads_dir or Path.home() / ".session-trail" / "chat_uploads") / thread_id
+                uploads.mkdir(parents=True, exist_ok=True)
+                path = uploads / "thread-history.md"
+                path.write_text(_format_transcript(history), encoding="utf-8")
+                note = (
+                    f"你刚接手本线程（此前由 {thread.source} 处理）。请先阅读附件 "
+                    "thread-history.md 了解此前对话，再继续。"
+                )
+                self.store.append_chat_message(
+                    thread_id, "user", note, utc_now(),
+                    attachments=[{
+                        "kind": "upload", "name": "thread-history.md",
+                        "path": str(path), "mime": "text/markdown",
+                    }],
+                )
+            except OSError:
+                pass  # 物化失败不阻断切换
         updated = self.store.get_thread(thread_id)
         return updated
 
@@ -647,20 +785,26 @@ class ChatManager:
                 "path": str(path_obj),
                 "mime": str(att.get("mime") or ""),
             })
-        # 交接线程：第一个回合自动并入种子消息的交接文档附件。
-        if thread.parent_ref:
-            existing = self.store.thread_messages(thread_id)
-            seed = next((m for m in existing if m.role == "user" and m.attachments), None)
-            if seed is not None:
-                for att in seed.attachments:
-                    if att.get("path") and Path(att["path"]).is_file():
-                        if not any(item["path"] == att["path"] for item in normalized):
-                            normalized.append({
-                                "kind": att.get("kind") or "upload",
-                                "name": str(att.get("name") or "")[:200],
-                                "path": att["path"],
-                                "mime": str(att.get("mime") or ""),
-                            })
+        # 种子/注入附件并入（零拷贝 resource_link 通道）：交接线程的
+        # handoff 文档、会话视图、换 Agent 的自层注入都在此汇合。取最早
+        # 的种子 + 最新一条注入（去重），新 agent 每回合都能拿到全部视图。
+        existing = self.store.thread_messages(thread_id)
+        seeds = [m for m in existing if m.role == "user" and m.attachments]
+        picked_seeds = []
+        if seeds:
+            picked_seeds.append(seeds[0])
+            if seeds[-1] is not seeds[0]:
+                picked_seeds.append(seeds[-1])
+        for seed in picked_seeds:
+            for att in seed.attachments:
+                if att.get("path") and Path(att["path"]).is_file():
+                    if not any(item["path"] == att["path"] for item in normalized):
+                        normalized.append({
+                            "kind": att.get("kind") or "upload",
+                            "name": str(att.get("name") or "")[:200],
+                            "path": att["path"],
+                            "mime": str(att.get("mime") or ""),
+                        })
         if len(normalized) > 8:
             raise ChatError("too many attachments")
         self.store.append_chat_message(

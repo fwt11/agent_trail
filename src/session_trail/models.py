@@ -153,6 +153,9 @@ class ChatThread:
     config: dict[str, str] = field(default_factory=dict)
     # 会话交接溯源："source:session_id"（从哪个源会话派生）
     parent_ref: str | None = None
+    # 会话视图（overlay）声明：只读底层来源的 JSON——
+    # {"layers":[{kind,source,session_id|thread_id,title,as_of}],"materialized_at"}
+    overlay_ref: str = ""
 
 
 @dataclass(frozen=True)

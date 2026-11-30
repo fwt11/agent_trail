@@ -136,7 +136,11 @@
           <p class="eyebrow">CONVERSATION</p>
           <h2 id="chat-title" data-i18n="chat.title">对话</h2>
         </div>
-        <p id="chat-context" class="chat-context"></p>
+        <div class="chat-header-right">
+          <span id="view-chip" class="view-chip" hidden></span>
+          <button id="view-refresh" class="chip-toggle" type="button" hidden data-i18n="overlay.refresh">刷新视图</button>
+          <p id="chat-context" class="chat-context"></p>
+        </div>
       </header>
       <div id="chat-start" class="chat-start">
         <h2 class="start-greeting" data-i18n="chat.greeting">你好，今天从哪件事开始？</h2>
@@ -196,7 +200,11 @@
       <h3 id="handoff-title" class="section-title" data-i18n="handoff.title">交接给其他 Agent</h3>
       <button id="handoff-close" class="text-button" type="button" data-i18n="dialog.close">关闭</button>
     </div>
-    <p class="handoff-desc" data-i18n="handoff.desc">生成简报与全量对话记录，派生一个新线程，由目标 agent 接管继续。</p>
+    <div class="handoff-mode" role="group">
+      <button id="handoff-mode-brief" class="chip-toggle is-active" type="button" data-i18n="handoff.mode_brief">交接简报</button>
+      <button id="handoff-mode-view" class="chip-toggle" type="button" data-i18n="handoff.mode_view">带历史视图</button>
+    </div>
+    <p class="handoff-desc" id="handoff-desc" data-i18n="handoff.desc">生成简报与全量对话记录，派生一个新线程，由目标 agent 接管继续。</p>
     <div id="handoff-agents" class="agent-pills" role="group" data-i18n-attr="aria-label:chat.agent"></div>
     <label class="handoff-polish">
       <input id="handoff-polish" type="checkbox">

@@ -411,3 +411,169 @@ def build_handoff_from_thread(
         "as_of": now,
     }
     return HandoffResult(brief=brief, transcript=transcript, stats=stats)
+
+
+# ---- 会话视图（overlay）：多层只读底层 → 合成上下文 ----
+# overlayfs 类比：其他 agent 在本目录的历史 = 只读 lower layer；本线程自己的
+# 新对话 = 可写 upper layer。物化产物是给"接手 agent"的合成上下文文档，经
+# resource_link 零拷贝通道注入；对各家原生存储只读，绝不伪造写入。
+
+OVERLAY_MAX_LAYERS = 5
+OVERLAY_MAX_MESSAGES = 200
+
+
+@dataclass
+class OverlayResult:
+    markdown: str
+    stats: dict = field(default_factory=dict)
+
+
+def auto_layers(store: LocalStore, target_source: str, workdir: str) -> list[dict]:
+    """自动收集该目录下其他 agent 的近期会话作为底层（最近优先，≤5 层）。
+
+    目标 agent 自己的原生会话不算底层——它能经原生 resume 拿到真上下文。
+    """
+    layers: list[dict] = []
+    for row in store.list_workdir_sessions(workdir):
+        if row.get("source") == target_source:
+            continue
+        layers.append({
+            "kind": "session",
+            "source": row.get("source") or "",
+            "session_id": row.get("session_id") or "",
+            "title": row.get("title") or "",
+            "as_of": row.get("updated_at") or "",
+        })
+        if len(layers) >= OVERLAY_MAX_LAYERS:
+            break
+    return layers
+
+
+def collect_underlay(
+    store: LocalStore,
+    adapters: list[BaseAdapter],
+    layers: list[dict],
+    workdir: str,
+) -> list[dict]:
+    """拉取各只读底层的消息，统一为 {role,text,timestamp,source,label} 列表。"""
+    out: list[dict] = []
+    for layer in layers:
+        kind = str(layer.get("kind") or "")
+        if kind == "session":
+            source = str(layer.get("source") or "")
+            session_id = str(layer.get("session_id") or "")
+            adapter = next((item for item in adapters if item.source == source), None)
+            session = store.get_session(source, session_id)
+            label = (session.title if session else None) or layer.get("title") or session_id[:12]
+            if session is not None:
+                messages = _collect_messages(store, adapter, session)
+            else:  # 源会话已不在扫描清单：退回纯缓存读取
+                messages = [
+                    {"role": m.role, "text": m.text, "timestamp": m.timestamp}
+                    for m in store.list_messages(source, session_id)
+                ]
+            for message in messages:
+                out.append({**message, "source": source, "label": str(label)})
+        elif kind == "thread":
+            thread_id = str(layer.get("thread_id") or "")
+            thread = store.get_thread(thread_id)
+            if thread is None:
+                continue
+            for m in store.thread_messages(thread_id):
+                out.append({
+                    "role": m.role, "text": m.text, "timestamp": m.created_at,
+                    "source": thread.source, "label": thread.title or thread_id[:12],
+                })
+    return out
+
+
+def build_overlay(
+    store: LocalStore,
+    adapters: list[BaseAdapter],
+    layers: list[dict],
+    workdir: str,
+    target_source: str,
+) -> OverlayResult:
+    """多层底层 → 一份合成上下文文档（纯本地素材，零模型调用）。"""
+    entries = collect_underlay(store, adapters, layers, workdir)
+    # 时间归并排序；缺失时间戳排最前（视为"更早的历史"）
+    entries.sort(key=lambda item: (0 if item.get("timestamp") else 1, item.get("timestamp") or ""))
+    entries = entries[-OVERLAY_MAX_MESSAGES * 3:]  # 上限保护，预算层还会裁
+
+    budget = min(
+        MAX_TRANSCRIPT_CHARS,
+        TARGET_WINDOW_CHARS.get(target_source, MAX_TRANSCRIPT_CHARS) // 3,
+    )
+    memory = _memory_files(workdir)
+    sources = "、".join(sorted({item["source"] for item in entries})) or "无"
+
+    lines = [
+        "# 会话视图：本项目此前历史",
+        "",
+        f"- 目标 agent：{target_source}",
+        f"- 工作目录：`{workdir}`",
+        f"- 底层来源：{len(layers)} 层（{sources}）",
+        f"- 物化时间：{_fmt_time(_utc_now())}",
+        "",
+        "> 视图说明：以下对话记录由本地代码从其他助手在本项目的历史会话中",
+        "> 机械导出（只读，未做任何改写）。把它们当作自己在此项目上的工作",
+        "> 经历：先通读了解此前决定了什么、做到哪一步，再继续推进。工作区",
+        "> 可能存在未完成的修改，建议先查看当前文件状态。",
+        "",
+    ]
+    if memory:
+        lines.append("## 记忆与计划文件（请自行阅读）")
+        lines.append("")
+        for path in memory:
+            lines.append(f"- `{path}`")
+        lines.append("")
+
+    lines.append("## 历史对话（跨助手，按时间排序）")
+    lines.append("")
+    total = 0
+    omitted = 0
+    rendered: list[str] = []
+    first_user = next((item for item in entries if item["role"] == "user"), None)
+    head_chunk = None
+    if first_user is not None:
+        head_chunk = (
+            f"## [用户·{first_user['source']}]（任务起点）\n\n"
+            + _clip(first_user["text"], MAX_MESSAGE_CHARS * 2) + "\n"
+        )
+        total += len(head_chunk)
+    fit = budget - (len(head_chunk) if head_chunk else 0) - 600
+    for item in reversed(entries):
+        if item is first_user:
+            continue
+        role_label = {"user": "用户", "assistant": "助手"}.get(item["role"], item["role"])
+        chunk = (
+            f"## [{role_label}·{item['source']}] {_fmt_time(item.get('timestamp'))}\n\n"
+            + _clip(item["text"], MAX_MESSAGE_CHARS * 2) + "\n"
+        )
+        if total + len(chunk) > fit and rendered:
+            omitted += 1
+            continue
+        total += len(chunk)
+        rendered.append(chunk)
+    rendered.reverse()
+    if head_chunk is not None:
+        lines.append(head_chunk)
+        lines.append("> ⤴ 以上为任务起点的第一条用户消息")
+        lines.append("")
+    lines.extend(rendered)
+    if omitted:
+        lines.append("")
+        lines.append(f"…[超出预算，省略 {omitted} 条较早消息；更早细节请阅读各源会话的原生记录]")
+    if not entries:
+        lines.append("（底层暂无可解析的正文记录。）")
+
+    markdown = "\n".join(lines)
+    stats = {
+        "layers": len(layers),
+        "messages": len(entries),
+        "omitted": omitted,
+        "memory_files": len(memory),
+        "chars": len(markdown),
+        "as_of": _utc_now(),
+    }
+    return OverlayResult(markdown=markdown, stats=stats)

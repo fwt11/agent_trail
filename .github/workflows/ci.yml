@@ -210,8 +210,8 @@ jobs:
           assert claude_argv[-2:] == ["--resume", "res123"]
           assert CHAT_BACKENDS["claude-code"].prompt_via == "stdin"
           codex_argv = CHAT_BACKENDS["codex"].build_argv("sid9")
-          assert codex_argv[:4] == ["codex", "exec", "resume", "sid9"] and "--json" in codex_argv
-          assert CHAT_BACKENDS["codex"].build_argv(None) == ["codex", "exec", "--json"]
+          assert codex_argv[:5] == ["codex", "exec", "--skip-git-repo-check", "resume", "sid9"] and "--json" in codex_argv
+          assert CHAT_BACKENDS["codex"].build_argv(None) == ["codex", "exec", "--skip-git-repo-check", "--json"]
           assert CHAT_BACKENDS["codex"].prompt_via == "argv"
           # claude：partial 增量 + 完整消息去重（有状态解析器，每回合独立）
           assert "--include-partial-messages" in CHAT_BACKENDS["claude-code"].build_argv(None)
@@ -608,6 +608,12 @@ jobs:
                       encoding="utf-8")
                   stub.chmod(0o755)
                   os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+              # 钉死 codex 走 one-shot stub 通道：本机装了真 codex/npx 时
+              # acp_command_builder 会误判 ACP 可用，走 npx 真适配器收到
+              # 真模型回复（CI 无这些二进制，本机回归曾两次踩坑）。
+              import dataclasses as _dc
+              from session_trail.adapters.chat_parsers import CHAT_BACKENDS as _CB
+              _CB["codex"] = _dc.replace(_CB["codex"], acp_command_builder=None)
               manager = ChatManager(store, default_adapters(Path.home()), uploads_dir=data_dir / "uploads")
               created = manager.create_handoff_thread("zcode:zs", "minimax-code", str(tmp))
               tid = created["thread"].id
@@ -684,6 +690,93 @@ jobs:
           assert "旧记忆" in _rmem(_legacy_wd).project
           print("workdir awareness + memory bridge OK")
 
+          # 11) 会话视图（overlay）：多层时间归并 + 派生线程 + 自层注入
+          from session_trail.handoff import build_overlay, auto_layers
+          from session_trail.models import ChatThread as _CT
+          with tempfile.TemporaryDirectory() as tmp:
+              data_dir = Path(tmp) / "data"
+              store = LocalStore(data_dir / "index.sqlite")
+              def _rollout(sid, stamp, text):
+                  path = Path(tmp) / (sid + ".jsonl")
+                  path.write_text(
+                      '{"type":"response_item","timestamp":"%s","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"%s"}]}}\n'
+                      '{"type":"response_item","timestamp":"%s","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"%s 起点任务"}]}}\n'
+                      % (stamp, text, stamp, text),
+                      encoding="utf-8")
+                  return fake_session("codex", sid, str(path), updated=stamp)
+              s_old = _rollout("cx_old", "2026-01-01T00:00:00Z", "早会话的记录")
+              s_new = _rollout("cx_new", "2026-01-03T00:00:00Z", "晚会话的记录")
+              store.replace_source("codex", [s_old, s_new], "fp", "2026-01-03T00:00:00+00:00")
+              tl = _CT(id="tlayer", source="kimi-code", title="线程层", workdir=str(tmp),
+                       created_at="2026-01-05T00:00:00+00:00", updated_at="2026-01-05T00:00:00+00:00")
+              store.create_thread(tl)
+              store.append_chat_message("tlayer", "assistant", "线程层的结论", "2026-01-05T01:00:00+00:00")
+              layers = [
+                  {"kind": "session", "source": "codex", "session_id": "cx_new"},
+                  {"kind": "session", "source": "codex", "session_id": "cx_old"},
+                  {"kind": "thread", "thread_id": "tlayer"},
+              ]
+              result = build_overlay(store, default_adapters(Path.home()), layers, str(tmp), "minimax-code")
+              md = result.markdown
+              assert "会话视图" in md and "任务起点" in md, md[:300]
+              assert "早会话的记录" in md and "晚会话的记录" in md and "线程层的结论" in md
+              assert md.index("早会话的记录") < md.index("晚会话的记录") < md.index("线程层的结论"), "时间归并顺序"
+              assert result.stats["messages"] == 5, result.stats
+              assert isinstance(auto_layers(store, "minimax-code", str(Path.cwd())), list)
+              # 派生视图线程：种子附件 + overlay_ref + 发送注入
+              if os.name == "posix":
+                  bin_dir = Path(tmp) / "bin3"; bin_dir.mkdir()
+                  agent_file = bin_dir / "fake_mcode_acp.py"
+                  agent_file.write_text(
+                      "import json, sys\n"
+                      "def send(o):\n"
+                      "    sys.stdout.write(json.dumps(o) + chr(10)); sys.stdout.flush()\n"
+                      "for line in sys.stdin:\n"
+                      "    msg = json.loads(line); rid = msg.get('id'); method = msg.get('method'); params = msg.get('params') or {}\n"
+                      "    if method == 'initialize':\n"
+                      "        send({'jsonrpc': '2.0', 'id': rid, 'result': {'protocolVersion': 1, 'agentCapabilities': {}}})\n"
+                      "    elif method == 'session/new':\n"
+                      "        send({'jsonrpc': '2.0', 'id': rid, 'result': {'sessionId': 'sess_ov', 'configOptions': []}})\n"
+                      "    elif method == 'session/prompt':\n"
+                      "        links = [b.get('name') for b in params.get('prompt', []) if b.get('type') == 'resource_link']\n"
+                      "        send({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': params['sessionId'], 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'links=%s' % links}}}})\n"
+                      "        send({'jsonrpc': '2.0', 'id': rid, 'result': {'stopReason': 'end_turn'}})\n"
+                      "    else:\n"
+                      "        send({'jsonrpc': '2.0', 'id': rid, 'error': {'code': -32601, 'message': 'nf'}})\n",
+                      encoding="utf-8")
+                  stub = bin_dir / "mcode"
+                  stub.write_text("#!/bin/sh\nif [ \"$1\" != \"acp\" ]; then exit 0; fi\nexec python3 \"%s\"\n" % agent_file, encoding="utf-8")
+                  stub.chmod(0o755)
+                  fake_kimi = bin_dir / "kimi"
+                  fake_kimi.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                  fake_kimi.chmod(0o755)
+                  os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+                  manager = ChatManager(store, default_adapters(Path.home()), uploads_dir=data_dir / "uploads2")
+                  created = manager.create_overlay_thread("minimax-code", str(tmp), layers=layers)
+                  tid = created["thread"].id
+                  ref = json.loads(created["thread"].overlay_ref)
+                  assert len(ref["layers"]) == 3 and ref["materialized_at"], created["thread"].overlay_ref
+                  seed = store.thread_messages(tid)[0]
+                  assert [a["name"] for a in seed.attachments] == ["overlay-context.md"]
+                  assert Path(seed.attachments[0]["path"]).is_file()
+                  task_id = manager.start_turn(tid, "继续推进")
+                  turn = manager.subscribe(task_id)
+                  deadline = time.time() + 15
+                  while not turn.is_finished and time.time() < deadline:
+                      time.sleep(0.05)
+                  texts = "".join(e.get("text", "") for e in turn.events if e.get("type") == "text")
+                  assert "overlay-context.md" in texts, texts
+                  # 刷新：重新物化（层不变，条数不变）
+                  rstats = manager.refresh_overlay(tid)
+                  assert rstats["stats"]["messages"] == 5, rstats
+                  # 换 Agent：自动自层注入 thread-history.md
+                  switched = manager.set_thread_agent(tid, "kimi-code")
+                  assert switched.source == "kimi-code"
+                  last = store.thread_messages(tid)[-1]
+                  assert any(a["name"] == "thread-history.md" for a in (last.attachments or [])), last.text
+                  assert Path(last.attachments[0]["path"]).is_file()
+                  manager.close_all()
+              store.close()
           print("handoff checks OK")
 
           # 11) 技能：扫描/安装/移除（fake HOME）

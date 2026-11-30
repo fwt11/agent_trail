@@ -621,8 +621,21 @@ function showDetails(session, options = {}) {
   if (session.__autoLoadMessages) loadSessionMessages(session);
 }
 
+function setHandoffMode(mode) {
+  chatState.handoffMode = mode;
+  const brief = document.getElementById("handoff-mode-brief");
+  const view = document.getElementById("handoff-mode-view");
+  if (brief) brief.classList.toggle("is-active", mode === "brief");
+  if (view) view.classList.toggle("is-active", mode === "view");
+  const desc = document.getElementById("handoff-desc");
+  if (desc) desc.textContent = mode === "view" ? t("overlay.desc") : t("handoff.desc");
+  const polish = document.querySelector(".handoff-polish");
+  if (polish) polish.hidden = mode === "view";
+}
+
 function openHandoffDialog(sourceSession, workdir) {
   chatState.handoffSource = { sourceSession, workdir: workdir || "" };
+  setHandoffMode("brief");
   const pills = document.getElementById("handoff-agents");
   pills.replaceChildren();
   const available = chatState.agents.filter((agent) => agent.available);
@@ -657,9 +670,13 @@ async function createHandoff() {
   const button = document.getElementById("handoff-create");
   button.disabled = true;
   try {
-    const result = await api("/api/chat/handoff", {
+    const isView = chatState.handoffMode === "view";
+    const result = await api(isView ? "/api/chat/overlay" : "/api/chat/handoff", {
       method: "POST",
-      body: JSON.stringify({
+      body: JSON.stringify(isView ? {
+        target_source: target,
+        workdir: info.workdir || null,
+      } : {
         source_session: info.sourceSession,
         target_source: target,
         workdir: info.workdir || null,
@@ -667,7 +684,7 @@ async function createHandoff() {
       }),
     });
     document.getElementById("handoff-dialog").close();
-    showToast(t("handoff.created"));
+    showToast(t(isView ? "overlay.created" : "handoff.created"));
     if (document.getElementById("view-chat").hidden) switchView("chat");
     await loadChatThreads();
     await selectThread(result.thread.id);
@@ -1046,14 +1063,35 @@ async function selectThread(threadId) {
   chatState.thoughtNode = null;
   chatState.stepsNode = null;
   document.getElementById("chat-approvals").replaceChildren();
-  for (const message of result.messages) {
-    if (message.role === "assistant" && message.thinking) {
-      container.append(makeThoughtBlock(message.thinking));
+  // 会话视图：底层历史(只读)与本线程消息按时间归并混排；
+  // 同时刻底层在前，无时间戳的底层视为最早。
+  const underlay = Array.isArray(result.underlay) ? result.underlay : [];
+  const merged = [
+    ...underlay.map((item) => ({ ...item, kind: "underlay", ts: item.timestamp || "" })),
+    ...result.messages.map((item) => ({ ...item, kind: "own", ts: item.created_at || "" })),
+  ].sort((a, b) => {
+    if (a.ts !== b.ts) return a.ts < b.ts ? -1 : 1;
+    return a.kind === "underlay" ? -1 : 1;
+  });
+  let dividerDone = !underlay.length;
+  for (const item of merged) {
+    if (item.kind === "underlay") {
+      const node = makeMessageNode(item.role, markdownToHtml(item.text), { agent: item.source || thread.source });
+      node.classList.add("is-underlay");
+      container.append(node);
+      continue;
     }
-    const node = makeMessageNode(message.role, markdownToHtml(message.text), { agent: thread.source });
+    if (!dividerDone) {
+      dividerDone = true;
+      container.append(element("div", "chat-view-divider", t("overlay.divider")));
+    }
+    if (item.role === "assistant" && item.thinking) {
+      container.append(makeThoughtBlock(item.thinking));
+    }
+    const node = makeMessageNode(item.role, markdownToHtml(item.text), { agent: thread.source });
     container.append(node);
-    if (message.attachments && message.attachments.length) {
-      renderMessageAttachments(node, message.attachments, { previewByUrl: true });
+    if (item.attachments && item.attachments.length) {
+      renderMessageAttachments(node, item.attachments, { previewByUrl: true });
     }
   }
   container.scrollTop = container.scrollHeight;
@@ -1061,6 +1099,40 @@ async function selectThread(threadId) {
   updateComposerPlaceholder();
   loadThreadConfig(thread).catch(() => {});
   renderAgentSwitch(thread);
+  renderViewChip(thread);
+}
+
+// 会话视图标记 + 刷新按钮（thread.overlay_ref 存在时显示）
+function renderViewChip(thread) {
+  const chip = document.getElementById("view-chip");
+  const refresh = document.getElementById("view-refresh");
+  if (!chip || !refresh) return;
+  let layers = [];
+  if (thread.overlay_ref) {
+    try { layers = JSON.parse(thread.overlay_ref).layers || []; } catch (error) { layers = []; }
+  }
+  const has = Array.isArray(layers) && layers.length > 0;
+  chip.hidden = !has;
+  refresh.hidden = !has;
+  if (!has) return;
+  const sources = [...new Set(layers.map((item) => item.source || item.kind || ""))].filter(Boolean).join("、");
+  chip.textContent = `◈ ${t("overlay.badge")} · ${layers.length}`;
+  chip.title = t("overlay.layers_title", { n: String(layers.length), sources });
+  refresh.onclick = async () => {
+    refresh.disabled = true;
+    try {
+      await api("/api/chat/overlay/refresh", {
+        method: "POST",
+        body: JSON.stringify({ thread_id: thread.id }),
+      });
+      showToast(t("overlay.refreshed"));
+      await selectThread(thread.id);
+    } catch (error) {
+      showToast(t("overlay.refresh_failed"));
+    } finally {
+      refresh.disabled = false;
+    }
+  };
 }
 
 // 线程内换 Agent（额度用完/换工具场景）：历史保留，新 agent 接手
@@ -1257,11 +1329,9 @@ async function checkWorkdirHistory() {
       element("span", "", `${sourceLabel(source)} · ${sessions.length}`),
     );
     chip.addEventListener("click", () => {
-      // 一键交接：最新会话交给当前选中的 agent
+      // 打开交接/视图对话框：底层来源预选该来源会话，目标 agent 可选
       const latest = sessions[0];
-      const target = chatState.selectedAgent;
-      if (!target) { showToast(t("chat.no_agent")); return; }
-      createHandoffFromWorkdir(`${latest.source}:${latest.session_id}`, target, workdir, latest.title);
+      openHandoffDialog(`${latest.source}:${latest.session_id}`, workdir);
     });
     sources.append(chip);
   }
@@ -1269,24 +1339,7 @@ async function checkWorkdirHistory() {
   panel.hidden = false;
 }
 
-async function createHandoffFromWorkdir(sourceSession, targetSource, workdir, title) {
-  try {
-    const result = await api("/api/chat/handoff", {
-      method: "POST",
-      body: JSON.stringify({
-        source_session: sourceSession,
-        target_source: targetSource,
-        workdir,
-      }),
-    });
-    showToast(t("handoff.created"));
-    if (document.getElementById("view-chat").hidden) switchView("chat");
-    await loadChatThreads();
-    await selectThread(result.thread.id);
-  } catch (error) {
-    showToast(error.payload?.message ? tb(error.payload.message) : t("handoff.failed"));
-  }
-}
+
 
 function updateComposerPlaceholder() {
   const input = document.getElementById("chat-input");
@@ -2010,6 +2063,10 @@ function bindControls() {
     if (event.target === event.currentTarget) event.currentTarget.close();
   });
   document.getElementById("handoff-create").addEventListener("click", createHandoff);
+  const modeBrief = document.getElementById("handoff-mode-brief");
+  const modeView = document.getElementById("handoff-mode-view");
+  if (modeBrief) modeBrief.addEventListener("click", () => setHandoffMode("brief"));
+  if (modeView) modeView.addEventListener("click", () => setHandoffMode("view"));
   document.querySelectorAll("[data-period]").forEach((button) => {
     button.addEventListener("click", () => {
       state.period = button.dataset.period;

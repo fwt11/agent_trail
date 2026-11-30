@@ -306,7 +306,9 @@ def _claude_chat_backend() -> ChatBackend:
 
 
 def _codex_argv(resume_ref: str | None) -> list[str]:
-    argv = ["codex", "exec"]
+    # --skip-git-repo-check：非 git 目录（如临时目录）里 codex 直接拒绝
+    # 运行（exit 1），聊天线程的工作目录不该有这个门槛。
+    argv = ["codex", "exec", "--skip-git-repo-check"]
     if resume_ref:
         argv += ["resume", resume_ref]
     argv += ["--json"]
@@ -325,26 +327,22 @@ class _CodexEventParser:
         if kind == "thread.started":
             thread_id = value.get("thread_id")
             return ChatEvent(type="text", text="", session_ref=str(thread_id) if thread_id else None)
-        if kind in ("item.updated", "item.delta"):
+        if kind in ("item.updated", "item.delta", "item.completed"):
             item = value.get("item")
             if not isinstance(item, dict):
                 return None
-            if item.get("item_type") == "agent_message":
+            # 新版 codex CLI 的 item 用 "type" 字段（agent_message 直带
+            # text），旧版用 "item_type"——两种格式都认。
+            item_kind = item.get("item_type") or item.get("type")
+            if item_kind == "agent_message":
                 text = str(item.get("text") or "")
-                if text:
-                    self._saw_updates = True
-                    return ChatEvent(type="text", text=text, replace=True)
-            return None
-        if kind == "item.completed":
-            item = value.get("item")
-            if not isinstance(item, dict):
-                return None
-            if item.get("item_type") == "agent_message":
-                text = str(item.get("text") or "")
-                if text:
-                    if self._saw_updates:
-                        return ChatEvent(type="text", text=text, replace=True)
-                    return ChatEvent(type="text", text=text)
+                if not text:
+                    return None
+                if kind == "item.completed":
+                    # 流式增量已发过则整段替换，否则追加
+                    return ChatEvent(type="text", text=text, replace=self._saw_updates)
+                self._saw_updates = True
+                return ChatEvent(type="text", text=text, replace=True)
             return None
         if kind in ("turn.failed", "error"):
             message = value.get("message") or value.get("error") or "agent failed"
