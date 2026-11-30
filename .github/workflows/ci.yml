@@ -842,6 +842,12 @@ jobs:
               assert uses >= 1, f"{_fn} missing from app.js"
               has_def = bool(_re.search(r"function\s+" + _fn + r"\s*\(", _src)) or bool(_re.search(r"const\s+" + _fn + r"\s*=", _src))
               assert has_def, f"{_fn} called but never defined ({uses} refs)"
+          _set_chat_mode = _re.search(r"function\s+setChatMode\s*\([^)]*\)\s*\{(.*?)^\}", _src, _re.S | _re.M)
+          assert _set_chat_mode, "setChatMode missing from app.js"
+          for _element_id in ("chat-agent-switch", "chat-agent-switch-menu"):
+              assert f'document.getElementById("{_element_id}").hidden = true;' in _set_chat_mode.group(1), (
+                  f"setChatMode('start') must hide {_element_id}"
+              )
           print("app.js reference integrity OK")
 
           # 14) zcode ACP 通道：ZCODE_BIN 发现 + npx 命令构建（离线）

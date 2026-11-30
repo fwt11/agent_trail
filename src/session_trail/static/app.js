@@ -991,6 +991,8 @@ function setChatMode(mode) {
   document.getElementById("chat-suggestions").hidden = !startMode;
   document.getElementById("workdir-toggle").hidden = !startMode;
   if (startMode) {
+    document.getElementById("chat-agent-switch").hidden = true;
+    document.getElementById("chat-agent-switch-menu").hidden = true;
     document.getElementById("workdir-row").hidden = !chatState.workdirExpanded;
     chatState.activeThread = null;
     chatState.activeThreadId = null;
