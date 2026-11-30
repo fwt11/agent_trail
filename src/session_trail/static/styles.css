@@ -427,15 +427,22 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 }
 .chat-msg.is-underlay { opacity: 0.68; border-left: 2px dashed var(--line); background: transparent; }
 .chat-msg.is-underlay .chat-msg-role { font-size: 11px; opacity: 0.85; }
-.chat-msg-del {
-  margin-top: 2px; align-self: start;
-  font-size: 11px; opacity: 0; pointer-events: none;
-  border: none; background: none; color: inherit;
-  cursor: pointer; padding: 0 2px;
-}
 .chat-msg { display: flex; flex-direction: column; }
-.chat-msg:hover .chat-msg-del { opacity: 0.55; pointer-events: auto; }
-.chat-msg .chat-msg-del:hover { opacity: 1; }
+.chat-msg-actions {
+  display: flex; gap: 4px; margin-top: 3px; align-self: flex-start;
+  opacity: 0; pointer-events: none;
+}
+.chat-msg.role-user .chat-msg-actions { align-self: flex-end; }
+.chat-msg:hover .chat-msg-actions { opacity: 0.7; pointer-events: auto; }
+.chat-msg-actions:hover { opacity: 1 !important; }
+.chat-msg-action {
+  width: 24px; height: 24px; display: inline-flex;
+  align-items: center; justify-content: center;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--white); color: var(--muted, inherit);
+  cursor: pointer; padding: 0;
+}
+.chat-msg-action:hover { color: var(--forest); border-color: var(--forest); }
 .chat-view-divider {
   display: flex; align-items: center; gap: 8px; margin: 4px 0;
   font-size: 11px; opacity: 0.6;
@@ -455,8 +462,16 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   font-size: 13px;
   overflow-wrap: anywhere;
 }
-.chat-msg.role-user .md-body { border-color: #c9c3b2; background: var(--paper-deep); }
-.chat-msg.role-assistant .md-body { border-left: 3px solid var(--forest); }
+.chat-msg-meta { margin-bottom: 6px; }
+.chat-msg.role-user { margin-left: auto; width: fit-content; }
+.chat-msg.role-user .md-body {
+  border: none;
+  background: var(--paper-deep);
+  border-radius: 14px;
+  padding: 10px 14px;
+}
+.chat-msg.role-user .chat-msg-del { align-self: flex-end; }
+.chat-msg.role-assistant .md-body { border: none; padding: 2px 0 0; background: none; }
 .chat-msg.is-streaming .md-body::after {
   content: "▍";
   color: var(--rust);

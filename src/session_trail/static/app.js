@@ -757,17 +757,46 @@ function snippetToHtml(snippet) {
   return escapeHtml(snippet).replaceAll("&lt;mark&gt;", "<mark>").replaceAll("&lt;/mark&gt;", "</mark>");
 }
 
-function makeMessageNode(role, html, { streaming = false, agent = null } = {}) {
+// 消息动作图标（编辑/删除/重新生成）
+const MESSAGE_ACTION_ICONS = Object.freeze({
+  edit: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M11.3 1.7l3 3L5.2 13.8H2.2v-3z"/><path d="M9.8 3.2l3 3"/></svg>',
+  trash: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4h12M5.5 4V2.5h5V4M4 4l.7 10h6.6L12 4M6.5 6.8v4.7M9.5 6.8v4.7"/></svg>',
+  regen: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.7-3.95M13.5 1.5v3h-3"/></svg>',
+});
+
+function makeMessageNode(role, html, { streaming = false, agent = null, showMeta = true } = {}) {
+  // 布局参照主流聊天界面：用户消息=右侧气泡；助手消息=靠左，左上角
+  // 只放 agent 图标（不渲染 "你/AGENT" 文字标签）。
   const node = element("div", `chat-msg role-${role}${streaming ? " is-streaming" : ""}`);
-  const meta = element("div", "chat-msg-meta");
-  meta.append(element("span", "chat-msg-role", t(`chat.role_${role}`) || role));
-  // assistant 消息带发出它的 agent 图标（一个项目多 agent 交错时一眼分清）
-  if (role === "assistant" && agent) {
+  if (role === "assistant" && agent && showMeta) {
+    const meta = element("div", "chat-msg-meta");
     meta.append(makeToolMark(agent));
+    node.append(meta);
   }
-  node.append(meta, element("div", "md-body"));
-  node.querySelector(".md-body").innerHTML = html;
+  const body = element("div", "md-body");
+  body.innerHTML = html;
+  node.append(body);
   return node;
+}
+
+// 消息动作行：用户=编辑+删除；助手=重新生成（仅本线程消息，底层只读无动作）
+function messageActionRow(thread, item, prevOwnUser) {
+  const row = element("div", "chat-msg-actions");
+  const make = (kind, title, fn) => {
+    const button = element("button", "chat-msg-action");
+    button.type = "button";
+    button.title = title;
+    button.innerHTML = MESSAGE_ACTION_ICONS[kind];
+    button.addEventListener("click", fn);
+    row.append(button);
+  };
+  if (item.role === "user") {
+    make("edit", t("chat.msg_edit"), () => editMessage(thread, item));
+    make("trash", t("chat.msg_delete"), () => rollbackDelete(thread, item));
+  } else if (item.role === "assistant" && prevOwnUser) {
+    make("regen", t("chat.msg_regenerate"), () => regenerateFrom(thread, prevOwnUser));
+  }
+  return row;
 }
 
 // ---- 会话消息查看器（详情弹窗内） ----
@@ -1089,42 +1118,43 @@ async function selectThread(threadId) {
     return a.kind === "underlay" ? -1 : 1;
   });
   let dividerDone = !underlay.length;
+  let prevSpeaker = null; // 上一个渲染消息的身份：连续同源助手消息只显示一次头像
+  let lastOwnUser = null; // 最近一条本线程用户消息（助手的"重新生成"以它为基准）
   for (const item of merged) {
     if (item.kind === "underlay") {
-      const node = makeMessageNode(item.role, markdownToHtml(item.text), { agent: item.source || thread.source });
+      const source = item.source || thread.source;
+      const node = makeMessageNode(item.role, markdownToHtml(item.text), {
+        agent: source,
+        showMeta: !(item.role === "assistant" && prevSpeaker === source),
+      });
       node.classList.add("is-underlay");
       container.append(node);
+      prevSpeaker = item.role === "assistant" ? source : "user";
       continue;
     }
     if (!dividerDone) {
       dividerDone = true;
       container.append(element("div", "chat-view-divider", t("overlay.divider")));
+      prevSpeaker = null; // 分隔线重新开头像
     }
     if (item.role === "assistant" && item.thinking) {
       container.append(makeThoughtBlock(item.thinking));
     }
-    const node = makeMessageNode(item.role, markdownToHtml(item.text), { agent: thread.source });
-    // 回滚重问：删除该消息及其后全部消息（底层只读消息不可删）
+    const node = makeMessageNode(item.role, markdownToHtml(item.text), {
+      agent: thread.source,
+      showMeta: !(item.role === "assistant" && prevSpeaker === thread.source),
+    });
+    // 消息动作（图标，悬停浮现）：用户=编辑+删除；助手=重新生成。
+    // 底层只读消息无动作。重新生成需要它前面有一条本线程用户消息。
+    const prevOwnUser = (item.role === "assistant" && lastOwnUser) ? { ...lastOwnUser } : null;
     if (item.id) {
-      const del = element("button", "chat-msg-del", t("chat.msg_delete"));
-      del.type = "button";
-      del.addEventListener("click", async () => {
-        if (!window.confirm(t("chat.msg_delete_confirm"))) return;
-        del.disabled = true;
-        try {
-          await api("/api/chat/messages/delete", {
-            method: "POST",
-            body: JSON.stringify({ thread_id: thread.id, message_id: item.id }),
-          });
-          await selectThread(thread.id);
-        } catch (error) {
-          showToast(error.payload?.message ? tb(error.payload.message) : t("chat.msg_delete_failed"));
-          del.disabled = false;
-        }
-      });
-      node.append(del);
+      node.append(messageActionRow(thread, item, prevOwnUser));
     }
     container.append(node);
+    prevSpeaker = item.role === "assistant" ? thread.source : "user";
+    if (item.role === "user" && item.id) {
+      lastOwnUser = { id: item.id, text: item.text, attachments: item.attachments || [] };
+    }
     if (item.attachments && item.attachments.length) {
       renderMessageAttachments(node, item.attachments, { previewByUrl: true });
     }
@@ -1168,6 +1198,94 @@ function renderViewChip(thread) {
       refresh.disabled = false;
     }
   };
+}
+
+// ---- 消息动作：回滚删除 / 编辑预填 / 重新生成 ----
+
+async function rollbackDelete(thread, item) {
+  if (!window.confirm(t("chat.msg_delete_confirm"))) return;
+  try {
+    await api("/api/chat/messages/delete", {
+      method: "POST",
+      body: JSON.stringify({ thread_id: thread.id, message_id: item.id }),
+    });
+    await selectThread(thread.id);
+  } catch (error) {
+    showToast(error.payload?.message ? tb(error.payload.message) : t("chat.msg_delete_failed"));
+  }
+}
+
+async function editMessage(thread, item) {
+  if (!window.confirm(t("chat.msg_edit_confirm"))) return;
+  try {
+    await api("/api/chat/messages/delete", {
+      method: "POST",
+      body: JSON.stringify({ thread_id: thread.id, message_id: item.id }),
+    });
+  } catch (error) {
+    showToast(error.payload?.message ? tb(error.payload.message) : t("chat.msg_delete_failed"));
+    return;
+  }
+  // 回滚完成：原文预填编辑框（附件一并回填为路径引用），由用户改后自行发送
+  const input = document.getElementById("chat-input");
+  input.value = item.text;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  chatState.attachments = (item.attachments || [])
+    .filter((att) => att.path)
+    .map((att) => ({ kind: att.kind || "upload", name: att.name, path: att.path, mime: att.mime }));
+  renderAttachList();
+  showToast(t("chat.msg_edit_rolled_back"));
+  await selectThread(thread.id);
+  input.focus();
+}
+
+async function regenerateFrom(thread, userMsg) {
+  if (chatState.streaming) return;
+  if (!window.confirm(t("chat.msg_regen_confirm"))) return;
+  setChatMode("thread");
+  try {
+    await api("/api/chat/messages/delete", {
+      method: "POST",
+      body: JSON.stringify({ thread_id: thread.id, message_id: userMsg.id }),
+    });
+  } catch (error) {
+    showToast(error.payload?.message ? tb(error.payload.message) : t("chat.msg_delete_failed"));
+    return;
+  }
+  setStreaming(true);
+  chatState.streamingThreadId = thread.id;
+  chatState.activeThreadId = thread.id;
+  chatState.thoughtNode = null;
+  chatState.stepsNode = null;
+  const attachmentsPayload = (userMsg.attachments || [])
+    .filter((att) => att.path)
+    .map((att) => ({ kind: att.kind || "upload", name: att.name, path: att.path, mime: att.mime }));
+  const bubble = makeMessageNode("user", markdownToHtml(userMsg.text));
+  if (attachmentsPayload.length) {
+    renderMessageAttachments(bubble, attachmentsPayload, { previewByUrl: false });
+  }
+  const container = document.getElementById("chat-messages");
+  container.append(bubble);
+  showTypingIndicator();
+  startApprovalPolling(thread.id);
+  let taskId = null;
+  try {
+    const result = await api("/api/chat/send", {
+      method: "POST",
+      body: JSON.stringify({
+        thread_id: thread.id,
+        prompt: userMsg.text,
+        attachments: attachmentsPayload.length ? attachmentsPayload : undefined,
+      }),
+    });
+    taskId = result.task_id;
+    chatState.activeTaskId = taskId;
+  } catch (error) {
+    setStreaming(false);
+    container.append(element("div", "chat-error", error.payload?.message ? tb(error.payload.message) : t("chat.send_failed")));
+    return;
+  }
+  await consumeTaskStream(taskId);
 }
 
 // 线程内换 Agent（额度用完/换工具场景）：历史保留，新 agent 接手
@@ -1521,7 +1639,8 @@ function bindFsDialog() {
 
 function appendStreamingBubble() {
   const container = document.getElementById("chat-messages");
-  const bubble = makeMessageNode("assistant", "", { streaming: true });
+  const agent = chatState.activeThread ? chatState.activeThread.source : chatState.selectedAgent;
+  const bubble = makeMessageNode("assistant", "", { streaming: true, agent });
   container.append(bubble);
   container.scrollTop = container.scrollHeight;
   return bubble;
@@ -1754,6 +1873,12 @@ async function sendPrompt() {
     container.append(element("div", "chat-error", message));
     return;
   }
+  await consumeTaskStream(taskId);
+}
+
+// SSE 事件流消费（sendPrompt 与消息"重新生成"共用）
+async function consumeTaskStream(taskId) {
+  const container = document.getElementById("chat-messages");
   const abort = new AbortController();
   chatState.streamAbort = abort;
   try {
