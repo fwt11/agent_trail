@@ -495,6 +495,23 @@ class LocalServer:
             return 409, {"status": "unavailable", "message": str(error)}
         return 200, result
 
+    def _chat_message_delete(self, payload: Any) -> tuple[int, dict[str, Any]]:
+        if self.chat is None:
+            return 409, {"status": "unavailable", "message": "chat disabled"}
+        if not isinstance(payload, dict):
+            raise ValueError("invalid request")
+        thread_id = payload.get("thread_id")
+        if not isinstance(thread_id, str) or not thread_id or len(thread_id) > 128:
+            raise ValueError("invalid thread_id")
+        message_id = payload.get("message_id")
+        if not isinstance(message_id, int) or message_id < 1:
+            raise ValueError("invalid message_id")
+        try:
+            deleted = self.chat.delete_messages_from(thread_id, message_id)
+        except ChatError as error:
+            return 409, {"status": "unavailable", "message": str(error)}
+        return 200, {"deleted": deleted}
+
     def _chat_agent(self, payload: Any) -> tuple[int, dict[str, Any]]:
         if self.chat is None:
             return 409, {"status": "unavailable", "message": "chat disabled"}
@@ -761,7 +778,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "/api/skills/remove": self.app._skills_remove,
             }
             self._post_json(path, handlers[path], CHAT_BODY_MAX)
-        elif path in ("/api/chat/new", "/api/chat/cancel", "/api/chat/settings", "/api/chat/approvals/decision", "/api/chat/handoff", "/api/chat/agent", "/api/chat/overlay", "/api/chat/overlay/refresh"):
+        elif path in ("/api/chat/new", "/api/chat/cancel", "/api/chat/settings", "/api/chat/approvals/decision", "/api/chat/handoff", "/api/chat/agent", "/api/chat/overlay", "/api/chat/overlay/refresh", "/api/chat/messages/delete"):
             handlers = {
                 "/api/chat/new": self.app._chat_new,
                 "/api/chat/cancel": self.app._chat_cancel,
@@ -771,6 +788,7 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 "/api/chat/agent": self.app._chat_agent,
                 "/api/chat/overlay": self.app._chat_overlay,
                 "/api/chat/overlay/refresh": self.app._chat_overlay_refresh,
+                "/api/chat/messages/delete": self.app._chat_message_delete,
             }
             self._post_json(path, handlers[path], CHAT_BODY_MAX)
         elif path == "/api/chat/send":

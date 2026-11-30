@@ -582,6 +582,21 @@ class LocalStore:
                 parameters,
             )
 
+    def delete_messages_from(
+        self, thread_id: str, message_id: int, updated_at: str
+    ) -> int:
+        """删除该消息及其后全部消息（回滚重问语义）；返回删除条数。"""
+        with self._lock, self._connection:
+            cursor = self._connection.execute(
+                "DELETE FROM chat_messages WHERE thread_id=? AND id>=?",
+                (thread_id, message_id),
+            )
+            self._connection.execute(
+                "UPDATE chat_threads SET updated_at=? WHERE id=?",
+                (updated_at, thread_id),
+            )
+            return int(cursor.rowcount)
+
     def set_thread_source(self, thread_id: str, source: str) -> None:
         """换 Agent 继续：持久化新 agent（此后回合走新后端）。"""
         with self._lock, self._connection:

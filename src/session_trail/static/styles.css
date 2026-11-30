@@ -427,6 +427,15 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 }
 .chat-msg.is-underlay { opacity: 0.68; border-left: 2px dashed var(--line); background: transparent; }
 .chat-msg.is-underlay .chat-msg-role { font-size: 11px; opacity: 0.85; }
+.chat-msg-del {
+  margin-top: 2px; align-self: start;
+  font-size: 11px; opacity: 0; pointer-events: none;
+  border: none; background: none; color: inherit;
+  cursor: pointer; padding: 0 2px;
+}
+.chat-msg { display: flex; flex-direction: column; }
+.chat-msg:hover .chat-msg-del { opacity: 0.55; pointer-events: auto; }
+.chat-msg .chat-msg-del:hover { opacity: 1; }
 .chat-view-divider {
   display: flex; align-items: center; gap: 8px; margin: 4px 0;
   font-size: 11px; opacity: 0.6;

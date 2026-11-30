@@ -863,6 +863,29 @@ jobs:
           del os.environ["ZCODE_BIN"]
           print("zcode acp discovery OK")
 
+          # 12) 消息回滚删除：删中间一条，其后级联删除，会话引用重置
+          with tempfile.TemporaryDirectory() as tmp:
+              store = LocalStore(Path(tmp) / "i.sqlite")
+              adapters = default_adapters(Path.home())
+              manager = ChatManager(store, adapters, probe_configs=False)
+              th = manager.create_thread("codex", str(tmp), None)
+              ids = [store.append_chat_message(th.id, "user", f"m{i}", "2026-01-01T00:00:00+00:00") for i in range(4)]
+              store.set_thread_acp_session(th.id, "sess_del")
+              store.set_thread_session_ref(th.id, "res_del")
+              deleted = manager.delete_messages_from(th.id, ids[2])
+              assert deleted == 2, deleted
+              left = store.thread_messages(th.id)
+              assert [m.text for m in left] == ["m0", "m1"], left
+              assert store.get_thread(th.id).acp_session_id is None
+              assert store.get_thread(th.id).session_ref is None
+              try:
+                  manager.delete_messages_from(th.id, 999999)
+                  raise SystemExit("expected ChatError")
+              except Exception as error:
+                  from session_trail.chat import ChatError as _CE
+                  assert isinstance(error, _CE)
+              manager.close_all()
+              store.close()
           print("workbench unit checks OK on", sys.platform)
           PY
       - name: Smoke test in a fresh venv

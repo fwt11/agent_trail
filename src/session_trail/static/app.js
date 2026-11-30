@@ -1089,6 +1089,26 @@ async function selectThread(threadId) {
       container.append(makeThoughtBlock(item.thinking));
     }
     const node = makeMessageNode(item.role, markdownToHtml(item.text), { agent: thread.source });
+    // 回滚重问：删除该消息及其后全部消息（底层只读消息不可删）
+    if (item.id) {
+      const del = element("button", "chat-msg-del", t("chat.msg_delete"));
+      del.type = "button";
+      del.addEventListener("click", async () => {
+        if (!window.confirm(t("chat.msg_delete_confirm"))) return;
+        del.disabled = true;
+        try {
+          await api("/api/chat/messages/delete", {
+            method: "POST",
+            body: JSON.stringify({ thread_id: thread.id, message_id: item.id }),
+          });
+          await selectThread(thread.id);
+        } catch (error) {
+          showToast(error.payload?.message ? tb(error.payload.message) : t("chat.msg_delete_failed"));
+          del.disabled = false;
+        }
+      });
+      node.append(del);
+    }
     container.append(node);
     if (item.attachments && item.attachments.length) {
       renderMessageAttachments(node, item.attachments, { previewByUrl: true });

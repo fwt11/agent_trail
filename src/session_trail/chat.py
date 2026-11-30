@@ -734,6 +734,23 @@ class ChatManager:
         updated = self.store.get_thread(thread_id)
         return updated
 
+    def delete_messages_from(self, thread_id: str, message_id: int) -> int:
+        """删除一条消息及其后全部消息；并重置会话引用——ACP 原生会话里
+        仍记着被删内容，下回合须新开会话（上下文从当前残留重建）。"""
+        thread = self.store.get_thread(thread_id)
+        if thread is None:
+            raise ChatError("thread not found")
+        deleted = self.store.delete_messages_from(thread_id, message_id, utc_now())
+        if deleted == 0:
+            raise ChatError("message not found")
+        with self._acp_lock:
+            client = self._acp_clients.pop(thread_id, None)
+        if client is not None:
+            client[0].close()
+        self.store.set_thread_acp_session(thread_id, None)
+        self.store.set_thread_session_ref(thread_id, None)
+        return deleted
+
     def set_thread_settings(self, thread_id: str, values: dict[str, str]) -> None:
         thread = self.store.get_thread(thread_id)
         if thread is None:
