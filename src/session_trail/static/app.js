@@ -1473,7 +1473,10 @@ function bindFsDialog() {
   }
   document.getElementById("fs-choose").addEventListener("click", () => {
     if (fsState.path) {
-      document.getElementById("chat-workdir").value = fsState.path;
+      const workdirInput = document.getElementById("chat-workdir");
+      workdirInput.value = fsState.path;
+      // 程序赋值不触发 change：手动派发，目录感知面板（其他 agent 历史提示）才会出现
+      workdirInput.dispatchEvent(new Event("change", { bubbles: true }));
     }
     dialog.close();
   });
