@@ -2097,43 +2097,75 @@ function renderConfigChips(options, thread) {
     const current = option.currentValue || stored || "";
     if (!choices.length && !current) continue;
     visible = true;
-    const select = document.createElement("select");
-    select.className = "config-chip";
-    select.title = option.name || option.id;
-    if (choices.length) {
-      // “自动”= 不覆盖，用 agent 自己的默认；未选过时自动选中。
-      select.add(new Option(t("chat.config_auto"), ""));
-      for (const choice of choices) {
-        const fullName = choice.name || choice.value;
-        const option = new Option(shortOptionName(fullName), choice.value);
-        option.title = fullName;
-        select.append(option);
-      }
-      select.value = current;
-      if (!select.value) select.value = "";
-      select.disabled = false;
-    } else {
-      select.add(new Option(current, current));
-      select.disabled = true;
-    }
-    select.addEventListener("change", async () => {
-      if (thread) {
-        try {
-          await api("/api/chat/settings", {
-            method: "POST",
-            body: JSON.stringify({ thread_id: thread.id, settings: { [option.id]: select.value } }),
-          });
-          showToast(t("chat.config_applied"));
-        } catch (error) {
-          showToast(error.payload?.message ? tb(error.payload.message) : t("chat.config_failed"));
-        }
-      } else {
-        chatState.startSettings[option.id] = select.value;
-      }
-    });
-    wrapper.append(select);
+    wrapper.append(buildConfigChip(option, choices, current, thread));
   }
   wrapper.hidden = !visible;
+}
+
+// 配置 chip 自定义弹层（同"换 Agent"菜单）：点击展开、点选生效——
+// 原生 select 的点击行为反复出怪毛病，统一弃用。
+function buildConfigChip(option, choices, current, thread) {
+  const wrap = element("div", "config-chip-custom");
+  const button = element("button", "config-chip-button");
+  button.type = "button";
+  const menu = element("div", "config-chip-menu");
+  menu.hidden = true;
+
+  const labelOf = (value) => {
+    if (!value) return t("chat.config_auto");
+    const match = choices.find((choice) => choice.value === value);
+    if (!match) return value;
+    return shortOptionName(match.name || match.value);
+  };
+  const syncButton = (value) => {
+    button.textContent = `${labelOf(value)} ▾`;
+    button.title = option.name || option.id;
+  };
+  const markActive = (value) => {
+    for (const item of menu.querySelectorAll(".config-chip-item")) {
+      item.classList.toggle("is-active", item.dataset.value === value);
+    }
+  };
+  const apply = (value) => {
+    menu.hidden = true;
+    syncButton(value);
+    markActive(value);
+    if (thread) {
+      api("/api/chat/settings", {
+        method: "POST",
+        body: JSON.stringify({ thread_id: thread.id, settings: { [option.id]: value } }),
+      }).then(() => showToast(t("chat.config_applied"))).catch((error) => {
+        showToast(error.payload?.message ? tb(error.payload.message) : t("chat.config_failed"));
+      });
+    } else {
+      chatState.startSettings[option.id] = value;
+    }
+  };
+
+  // "自动"= 不覆盖，用 agent 自己的默认；置顶。
+  const autoItem = element("button", "config-chip-item");
+  autoItem.type = "button";
+  autoItem.dataset.value = "";
+  autoItem.textContent = t("chat.config_auto");
+  autoItem.addEventListener("click", () => apply(""));
+  menu.append(autoItem);
+  for (const choice of choices) {
+    const item = element("button", "config-chip-item");
+    item.type = "button";
+    item.dataset.value = choice.value;
+    item.textContent = shortOptionName(choice.name || choice.value);
+    item.title = choice.name || choice.value;
+    item.addEventListener("click", () => apply(choice.value));
+    menu.append(item);
+  }
+  button.onclick = () => {
+    markActive(current);
+    menu.hidden = !menu.hidden;
+  };
+  syncButton(current);
+  if (!choices.length) button.disabled = true;  // 只读型选项（无候选）
+  wrap.append(button, menu);
+  return wrap;
 }
 
 async function loadThreadConfig(thread) {
@@ -2286,9 +2318,10 @@ function bindControls() {
   });
   document.getElementById("handoff-create").addEventListener("click", createHandoff);
   document.addEventListener("click", (event) => {
-    const menu = document.getElementById("chat-agent-switch-menu");
-    if (menu && !menu.hidden && !event.target.closest("#chat-agent-switch")) {
-      menu.hidden = true;
+    for (const menu of document.querySelectorAll(".config-chip-menu, .agent-switch-menu")) {
+      if (menu.hidden) continue;
+      const host = menu.closest(".config-chip-custom, #chat-agent-switch");
+      if (!host || !host.contains(event.target)) menu.hidden = true;
     }
   });
   const fileDialog = document.getElementById("file-dialog");

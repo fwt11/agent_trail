@@ -446,6 +446,29 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .chat-msg.is-underlay .chat-msg-role { font-size: 11px; opacity: 0.85; }
 .chat-msg { display: flex; flex-direction: column; }
 .agent-switch { position: relative; }
+.config-chip-custom { position: relative; display: inline-flex; }
+.config-chip-button {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 11px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--white); color: var(--ink);
+  font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.config-chip-button:hover { border-color: #b9c2b6; }
+.config-chip-button:disabled { opacity: 0.6; cursor: default; }
+.config-chip-menu {
+  position: absolute; bottom: calc(100% + 6px); left: 0;
+  min-width: 100%; padding: 6px;
+  background: var(--white); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 10px 34px rgba(23, 38, 33, .16);
+  z-index: 40; display: grid; gap: 2px;
+}
+.config-chip-item {
+  padding: 6px 10px; border: none; border-radius: 7px;
+  background: none; color: var(--ink); font-size: 12px; font-weight: 600;
+  text-align: left; cursor: pointer; white-space: nowrap;
+}
+.config-chip-item:hover { background: var(--paper-deep); }
+.config-chip-item.is-active { color: var(--forest); font-weight: 750; }
 .agent-switch-menu {
   position: absolute; bottom: calc(100% + 6px); right: 0;
   min-width: 200px; padding: 6px;
