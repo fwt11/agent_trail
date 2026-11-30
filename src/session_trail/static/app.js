@@ -1443,10 +1443,45 @@ function renderMessageAttachments(parent, attachments, { previewByUrl = false } 
       img.src = previewByUrl ? `/api/chat/file?name=${encodeURIComponent(att.rel || "")}` : att.preview || "";
       box.append(img);
     } else {
-      box.append(element("span", "attach-chip", `${att.kind === "path" ? "🔗" : "📄"} ${att.name}`));
+      const chip = element("span", "attach-chip", `${att.kind === "path" ? "🔗" : "📄"} ${att.name}`);
+      // 文本类文件（md/txt/log/json）且带 uploads 内相对引用：点击打开查看器
+      if (att.rel && /\.(md|txt|log|json)$/i.test(att.name || "")) {
+        chip.classList.add("is-clickable");
+        chip.title = t("chat.attachment_open");
+        chip.addEventListener("click", () => openAttachmentViewer(att.name, att.rel));
+      }
+      box.append(chip);
     }
   }
   parent.append(box);
+}
+
+// 附件查看器：文本类文件拉取内容渲染（md 渲染为富文本，其余纯文本）
+async function openAttachmentViewer(name, rel) {
+  let content = "";
+  try {
+    const response = await fetch(`/api/chat/file?name=${encodeURIComponent(rel)}`, {
+      headers: { "X-Session-Trail-Key": apiKey },
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    content = await response.text();
+  } catch (error) {
+    showToast(t("chat.attachment_failed"));
+    return;
+  }
+  const dialog = document.getElementById("file-dialog");
+  document.getElementById("file-dialog-title").textContent = name;
+  const body = document.getElementById("file-dialog-body");
+  if (/\.md$/i.test(name)) {
+    body.innerHTML = `<div class="md-body">${markdownToHtml(content)}</div>`;
+  } else {
+    body.replaceChildren();
+    const pre = document.createElement("pre");
+    pre.className = "file-dialog-pre";
+    pre.textContent = content;
+    body.append(pre);
+  }
+  dialog.showModal();
 }
 
 // 额度油表（Orbital quotaDisplay 诚实规则）：显示剩余量；limited 红、
@@ -2245,6 +2280,13 @@ function bindControls() {
     if (event.target === event.currentTarget) event.currentTarget.close();
   });
   document.getElementById("handoff-create").addEventListener("click", createHandoff);
+  const fileDialog = document.getElementById("file-dialog");
+  if (fileDialog) {
+    document.getElementById("file-dialog-close").addEventListener("click", () => fileDialog.close());
+    fileDialog.addEventListener("click", (event) => {
+      if (event.target === event.currentTarget) fileDialog.close();
+    });
+  }
   const modeBrief = document.getElementById("handoff-mode-brief");
   const modeView = document.getElementById("handoff-mode-view");
   if (modeBrief) modeBrief.addEventListener("click", () => setHandoffMode("brief"));

@@ -934,6 +934,17 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 
 /* ---- 附件（路径引用 / 上传预览） ---- */
 .chat-attach-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.attach-chip.is-clickable { cursor: pointer; }
+.attach-chip.is-clickable:hover { border-color: var(--forest); color: var(--forest); }
+.file-dialog { width: min(880px, 92vw); }
+.file-dialog-body {
+  max-height: 70vh; overflow-y: auto; padding: 14px 4px 4px;
+}
+.file-dialog-body .md-body { border: none; padding: 0; }
+.file-dialog-pre {
+  margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.55;
+}
 .attach-chip {
   display: inline-flex;
   align-items: center;

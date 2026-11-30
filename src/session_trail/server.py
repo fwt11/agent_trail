@@ -282,9 +282,26 @@ class LocalServer:
                     })
             except (ValueError, json.JSONDecodeError):
                 underlay = []
+        messages = [asdict(message) for message in self.store.thread_messages(thread_id)]
+        # 附件补 rel（相对 uploads 根的引用）：前端据此经 /api/chat/file
+        # 回读内容（点击 thread-history.md 等附件打开查看器）。
+        root = self.chat.uploads_dir if self.chat is not None else None
+        if root is not None:
+            root_str = str(Path(root).resolve())
+            for message in messages:
+                for att in message.get("attachments") or []:
+                    path_value = att.get("path")
+                    if not path_value:
+                        continue
+                    try:
+                        resolved = str(Path(path_value).resolve())
+                        if resolved.startswith(root_str + os.sep):
+                            att["rel"] = str(Path(resolved).relative_to(root_str))
+                    except (OSError, ValueError):
+                        continue
         return {
             "thread": asdict(thread),
-            "messages": [asdict(message) for message in self.store.thread_messages(thread_id)],
+            "messages": messages,
             "underlay": underlay,
         }
 
