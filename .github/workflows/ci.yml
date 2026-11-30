@@ -475,6 +475,8 @@ jobs:
                   assert "thought" in kinds and "tool" in kinds and "text" in kinds, turn.events
                   messages = store.thread_messages(thread.id)
                   assert messages[-1].text == "第1轮 thinking=max decision=allow", messages
+                  # 思考过程随助手消息落库（历史重开可见，与实时一致）
+                  assert messages[-1].thinking == "想", messages[-1]
                   assert store.get_thread(thread.id).acp_session_id == "sess_fake_1"
                   # 第二轮：改思考强度 → 同一会话多轮上下文 + 配置生效
                   manager.set_thread_settings(thread.id, {"thinking": "low"})

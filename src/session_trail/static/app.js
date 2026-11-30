@@ -1047,6 +1047,9 @@ async function selectThread(threadId) {
   chatState.stepsNode = null;
   document.getElementById("chat-approvals").replaceChildren();
   for (const message of result.messages) {
+    if (message.role === "assistant" && message.thinking) {
+      container.append(makeThoughtBlock(message.thinking));
+    }
     const node = makeMessageNode(message.role, markdownToHtml(message.text), { agent: thread.source });
     container.append(node);
     if (message.attachments && message.attachments.length) {
@@ -1488,6 +1491,17 @@ function ensureThoughtNode(container) {
   if (bubble) container.insertBefore(details, bubble);
   else container.append(details);
   chatState.thoughtNode = details;
+  return details;
+}
+
+// 历史消息的思考过程块：与实时流式同一 DOM 结构/样式（settle 后的形态）
+function makeThoughtBlock(text) {
+  const details = document.createElement("details");
+  details.className = "chat-thought";
+  details.append(
+    element("summary", "", t("chat.thought_done")),
+    element("div", "chat-thought-body", text),
+  );
   return details;
 }
 

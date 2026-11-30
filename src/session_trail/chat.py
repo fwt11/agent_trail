@@ -116,6 +116,7 @@ class _TurnBase:
         self.events: list[dict] = []
         self.finished_at: float | None = None
         self.assistant_text: list[str] = []
+        self.thought_text: list[str] = []
         self._cancel = threading.Event()
 
     @property
@@ -123,6 +124,9 @@ class _TurnBase:
         return self.finished_at is not None
 
     def _emit(self, event: dict) -> None:
+        if event.get("type") == "thought" and event.get("text"):
+            # 思考过程随事件流累积，回合收束时随助手消息落库（历史可见）
+            self.thought_text.append(str(event["text"]))
         with self.condition:
             self.events.append(event)
             self.condition.notify_all()
@@ -968,22 +972,50 @@ class _AcpTurn(_TurnBase, threading.Thread):
             self._emit({"type": "error", "text": str(error)})
             return
         self.manager._touch_acp(self.thread.id)
-        # 应用线程设置（通用键值：模型/思考强度/模式及各 agent 自有配置），
-        # 失败继续用会话当前值。
-        for config_id, value in (self.thread.config or {}).items():
-            if value and client.current_config(config_id) != value:
-                try:
-                    client.set_config(config_id, value)
-                except AcpError as error:
-                    self._emit({"type": "error", "text": str(error)})
+
+        def _apply_config(target: AcpClient) -> None:
+            # 应用线程设置（通用键值：模型/思考强度/模式及各 agent 自有配
+            # 置），失败继续用会话当前值。
+            for config_id, value in (self.thread.config or {}).items():
+                if value and target.current_config(config_id) != value:
+                    try:
+                        target.set_config(config_id, value)
+                    except AcpError as error:
+                        self._emit({"type": "error", "text": str(error)})
+
+        _apply_config(client)
+        resumed_ref = self.thread.acp_session_id
         try:
             stop_reason = client.prompt_blocks(self.content_blocks)
         except AcpError as error:
-            self._emit({"type": "error", "text": str(error)})
-            return
+            # 会话引用失效（agent 升级清空会话存储、会话过期等）时可能静默
+            # load 成功却在 prompt 才报 "session not established"（kimi 2.9
+            # 升级实测）：丢引用新开会话重试一次，线程自动恢复。
+            if not resumed_ref or self._cancel.is_set():
+                self._emit({"type": "error", "text": str(error)})
+                return
+            self.manager.store.set_thread_acp_session(self.thread.id, "")
+            client.close()
+            self.manager._drop_acp_client(self.thread.id)
+            fresh = self.manager.store.get_thread(self.thread.id)
+            if fresh is None:
+                self._emit({"type": "error", "text": str(error)})
+                return
+            self.thread = fresh
+            try:
+                client = self.manager._ensure_acp_client(self.thread, self.acp_command)
+                self.manager._touch_acp(self.thread.id)
+                _apply_config(client)
+                stop_reason = client.prompt_blocks(self.content_blocks)
+            except AcpError as retry_error:
+                self._emit({"type": "error", "text": str(retry_error)})
+                return
         text = "".join(self.assistant_text)
-        if text.strip():
-            self.manager.store.append_chat_message(self.thread.id, "assistant", text, utc_now())
+        thinking = "".join(self.thought_text)
+        if text.strip() or thinking.strip():
+            self.manager.store.append_chat_message(
+                self.thread.id, "assistant", text, utc_now(), thinking=thinking,
+            )
         if client.session_id and client.session_id != self.thread.acp_session_id:
             self.manager.store.set_thread_acp_session(self.thread.id, client.session_id)
         self.manager._touch_acp(self.thread.id)
@@ -1149,7 +1181,10 @@ class _ChatTask(_TurnBase, threading.Thread):
         if error_text is not None and not assistant_parts:
             self._persist_assistant(error_text)
         elif assistant_parts:
-            self._persist_assistant("\n\n".join(part for part in assistant_parts if part))
+            self._persist_assistant(
+                "\n\n".join(part for part in assistant_parts if part),
+                thinking="".join(self.thought_text),
+            )
         self._emit({"type": "done", "session_ref": session_ref, "cancelled": self._cancel.is_set()})
 
     def _feed_stdin(self, prompt: str) -> None:
@@ -1174,5 +1209,7 @@ class _ChatTask(_TurnBase, threading.Thread):
                 pass
             return None
 
-    def _persist_assistant(self, text: str) -> None:
-        self.manager.store.append_chat_message(self.thread.id, "assistant", text, utc_now())
+    def _persist_assistant(self, text: str, thinking: str = "") -> None:
+        self.manager.store.append_chat_message(
+            self.thread.id, "assistant", text, utc_now(), thinking=thinking,
+        )

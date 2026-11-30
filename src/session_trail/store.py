@@ -169,12 +169,13 @@ class LocalStore:
         self._connection.execute(
             "CREATE INDEX IF NOT EXISTS chat_approvals_thread ON chat_approvals(thread_id, status)"
         )
-        try:
-            self._connection.execute(
-                "ALTER TABLE chat_messages ADD COLUMN attachments_json TEXT"
-            )
-        except sqlite3.OperationalError:
-            pass  # 列已存在
+        for column in ("attachments_json", "thinking"):
+            try:
+                self._connection.execute(
+                    f"ALTER TABLE chat_messages ADD COLUMN {column} TEXT"
+                )
+            except sqlite3.OperationalError:
+                pass  # 列已存在
         self._fts_available = self._try_create_fts()
         self._connection.commit()
 
@@ -469,17 +470,19 @@ class LocalStore:
         text: str,
         created_at: str,
         attachments: list[dict] | None = None,
+        thinking: str = "",
     ) -> int:
         with self._lock, self._connection:
             cursor = self._connection.execute(
-                "INSERT INTO chat_messages (thread_id, role, text, created_at, attachments_json) "
-                "VALUES (?,?,?,?,?)",
+                "INSERT INTO chat_messages (thread_id, role, text, created_at, attachments_json, thinking) "
+                "VALUES (?,?,?,?,?,?)",
                 (
                     thread_id,
                     role,
                     text,
                     created_at,
                     json.dumps(attachments, ensure_ascii=False) if attachments else None,
+                    thinking or None,
                 ),
             )
             self._connection.execute(
@@ -490,7 +493,7 @@ class LocalStore:
     def thread_messages(self, thread_id: str, limit: int = 1000) -> list[ChatMessage]:
         with self._lock:
             rows = self._connection.execute(
-                "SELECT id, thread_id, role, text, created_at, attachments_json FROM chat_messages "
+                "SELECT id, thread_id, role, text, created_at, attachments_json, thinking FROM chat_messages "
                 "WHERE thread_id=? ORDER BY id LIMIT ?",
                 (thread_id, limit),
             ).fetchall()
@@ -505,7 +508,7 @@ class LocalStore:
                 messages.append(
                     ChatMessage(
                         id=row[0], thread_id=row[1], role=row[2], text=row[3],
-                        created_at=row[4], attachments=attachments,
+                        created_at=row[4], attachments=attachments, thinking=row[6] or "",
                     )
                 )
             return messages

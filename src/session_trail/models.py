@@ -164,6 +164,8 @@ class ChatMessage:
     created_at: str
     # 附件清单：[{name, path, mime, kind}]（kind: image | file）
     attachments: list[dict] = field(default_factory=list)
+    # 思考过程原文（ACP agent_thought_chunk 累积；历史渲染与实时一致）
+    thinking: str = ""
 
 
 @dataclass(frozen=True)
