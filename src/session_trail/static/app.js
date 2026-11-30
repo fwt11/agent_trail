@@ -70,7 +70,22 @@ const SOURCE_MARKS = Object.freeze({
   "deepseek-harness": { mark: "DS", tone: "tone-ink" },
 });
 
+// 已落盘官方图标（static/logos/，经 /logos/<source> 白名单下发）：
+// codebuddy/zcode 来自本机安装包，minimax/kimi/opencode 来自官网。
+const SOURCE_LOGOS = Object.freeze(new Set([
+  "codebuddy", "zcode", "minimax-code", "kimi-code", "opencode",
+]));
+
 function makeToolMark(source) {
+  if (SOURCE_LOGOS.has(source)) {
+    const node = element("span", "tool-mark tool-mark-logo");
+    node.title = sourceLabel(source);
+    const img = document.createElement("img");
+    img.src = `/logos/${encodeURIComponent(source)}`;
+    img.alt = "";
+    node.append(img);
+    return node;
+  }
   const icon = SOURCE_ICONS[source];
   if (icon) {
     const node = element("span", "tool-mark tool-mark-svg");

@@ -752,6 +752,8 @@ class _RequestHandler(BaseHTTPRequestHandler):
                 self._static("app.js", "text/javascript; charset=utf-8")
             elif path == "/i18n.js":
                 self._static("i18n.js", "text/javascript; charset=utf-8")
+            elif path.startswith("/logos/"):
+                self._logo(path[len("/logos/"):])
             else:
                 self._error(404)
         except (ValueError, TypeError):
@@ -868,6 +870,33 @@ class _RequestHandler(BaseHTTPRequestHandler):
 
     def _error(self, status: int) -> None:
         self._json(status, {"error": "request rejected" if status == 403 else "invalid request"})
+
+    # 各 agent 官方图标（本机安装包提取 / 官网下载），白名单防穿越
+    LOGO_FILES = {
+        "codebuddy": ("codebuddy.png", "image/png"),
+        "zcode": ("zcode.png", "image/png"),
+        "minimax-code": ("minimax-code.png", "image/png"),
+        "kimi-code": ("kimi-code.ico", "image/x-icon"),
+        "opencode": ("opencode.ico", "image/x-icon"),
+    }
+
+    def _logo(self, source: str) -> None:
+        entry = self.LOGO_FILES.get(source)
+        if entry is None:
+            self._error(404)
+            return
+        path = Path(__file__).parent / "static" / "logos" / entry[0]
+        try:
+            content = path.read_bytes()
+        except OSError:
+            self._error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", entry[1])
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "private, max-age=604800")
+        self.end_headers()
+        self.wfile.write(content)
 
     def _static(self, name: str, content_type: str) -> None:
         path = Path(__file__).parent / "static" / name

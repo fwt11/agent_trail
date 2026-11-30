@@ -550,6 +550,11 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   font-weight: 700;
   letter-spacing: -.2px;
 }
+.tool-mark.tool-mark-logo { background: transparent; }
+.tool-mark.tool-mark-logo img {
+  width: 20px; height: 20px; object-fit: contain; display: block;
+  filter: drop-shadow(0 0 0.4px rgba(0, 0, 0, 0.25));
+}
 .tool-mark.tone-plum { background: #7a5a8f; }
 .tool-mark.tone-rust { background: var(--rust); }
 .tool-mark.tone-teal { background: #2e7f74; }
