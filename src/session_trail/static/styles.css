@@ -399,12 +399,25 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .thread-item:hover { background: var(--paper-deep); }
 .thread-item.is-active { border-color: #cfd8cd; background: var(--white); box-shadow: 0 2px 8px rgba(32, 51, 45, .07); }
 .thread-title { display: block; overflow: hidden; color: var(--ink); font-size: 12px; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.thread-path {
+  display: block; margin-top: 1px; overflow: hidden;
+  color: var(--muted); font-family: var(--font-mono); font-size: 10px;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.chat-workdir-line {
+  display: flex; align-items: center; gap: 6px; margin: 5px 0 0;
+  color: var(--muted); font-family: var(--font-mono); font-size: 12px;
+}
+.chat-workdir-line .chat-workdir-icon { display: inline-flex; color: var(--forest); }
+.chat-workdir-line .chat-workdir-text {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .thread-meta { display: block; margin-top: 2px; color: var(--muted); font-family: var(--font-mono); font-size: 10px; }
 .thread-empty { margin: 12px 0 0; color: var(--muted); font-size: 12px; }
 .chat-area { display: flex; flex-direction: column; min-width: 0; }
 .chat-header {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 20px;
   padding: 18px 26px 14px;

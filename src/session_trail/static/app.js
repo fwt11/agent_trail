@@ -72,6 +72,8 @@ const SOURCE_MARKS = Object.freeze({
 
 // 已落盘官方图标（static/logos/，经 /logos/<source> 白名单下发）：
 // codebuddy/zcode 来自本机安装包，minimax/kimi/opencode 来自官网。
+const FOLDER_SVG = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 4.5a1 1 0 0 1 1-1h3.2l1.5 1.8h6.3a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1z"/></svg>';
+
 const SOURCE_LOGOS = Object.freeze(new Set([
   "codebuddy", "zcode", "minimax-code", "kimi-code", "opencode",
 ]));
@@ -1070,8 +1072,12 @@ async function loadChatThreads() {
     item.dataset.threadId = thread.id;
     if (thread.id === chatState.activeThreadId) item.classList.add("is-active");
     const body = element("span", "thread-body");
+    const pathLine = element("span", "thread-path", thread.workdir || "");
+    pathLine.title = thread.workdir || "";
+    if (!thread.workdir) pathLine.hidden = true;
     body.append(
       element("span", "thread-title", thread.title || t("chat.title")),
+      pathLine,
       element("span", "thread-meta", `${sourceLabel(thread.source)} · ${formatTime(thread.updated_at)}`),
     );
     item.append(makeToolMark(thread.source), body);
@@ -1100,8 +1106,19 @@ async function selectThread(threadId) {
   if (existingMark) existingMark.remove();
   header.prepend(makeToolMark(thread.source));
   document.getElementById("chat-title").textContent = thread.title || t("chat.title");
+  // 项目路径：标题下方显著显示（文件夹图标 + 等宽完整路径）
+  const workdirLine = document.getElementById("chat-workdir-line");
+  if (thread.workdir) {
+    workdirLine.hidden = false;
+    workdirLine.title = thread.workdir;
+    const icon = element("span", "chat-workdir-icon");
+    icon.innerHTML = FOLDER_SVG;  // SVG 需 innerHTML 插入(textContent 会当纯文本)
+    workdirLine.append(icon, element("span", "chat-workdir-text", thread.workdir));
+  } else {
+    workdirLine.hidden = true;
+  }
   document.getElementById("chat-context").textContent =
-    `${sourceLabel(thread.source)} · ${thread.workdir}`;
+    `${sourceLabel(thread.source)} · ${formatTime(thread.updated_at)}`;
   const container = document.getElementById("chat-messages");
   container.replaceChildren();
   chatState.thoughtNode = null;
