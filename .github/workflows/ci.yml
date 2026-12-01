@@ -723,6 +723,10 @@ jobs:
               assert md.index("早会话的记录") < md.index("晚会话的记录") < md.index("线程层的结论"), "时间归并顺序"
               assert result.stats["messages"] == 5, result.stats
               assert isinstance(auto_layers(store, "minimax-code", str(Path.cwd())), list)
+              # 多来源轮转：单一活跃来源不能挤掉其他来源（每个来源至少 1 层）
+              store.replace_source("kimi-code", [fake_session("kimi-code", "kc_multi", str(Path.cwd()) + "/kc.jsonl", updated="2026-01-04T00:00:00+00:00")], "fp2", "2026-01-04T00:00:00+00:00")
+              _srcs = [l["source"] for l in auto_layers(store, "minimax-code", str(Path.cwd()))]
+              assert _srcs.count("codex") >= 1 and _srcs.count("kimi-code") >= 1, _srcs
               # 派生视图线程：种子附件 + overlay_ref + 发送注入
               if os.name == "posix":
                   bin_dir = Path(tmp) / "bin3"; bin_dir.mkdir()

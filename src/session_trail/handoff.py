@@ -429,23 +429,35 @@ class OverlayResult:
 
 
 def auto_layers(store: LocalStore, target_source: str, workdir: str) -> list[dict]:
-    """自动收集该目录下其他 agent 的近期会话作为底层（最近优先，≤5 层）。
+    """自动收集该目录下其他 agent 的近期会话作为底层（≤OVERLAY_MAX_LAYERS 层）。
 
-    目标 agent 自己的原生会话不算底层——它能经原生 resume 拿到真上下文。
+    按来源轮转取层（组内时间倒序）：保证每个来源至少一层入选，单一活跃
+    来源的会话流不会把其他来源挤掉。目标 agent 自己的原生会话不算底层——
+    它能经原生 resume 拿到真上下文。
     """
-    layers: list[dict] = []
+    by_source: dict[str, list[dict]] = {}
     for row in store.list_workdir_sessions(workdir):
         if row.get("source") == target_source:
             continue
-        layers.append({
-            "kind": "session",
-            "source": row.get("source") or "",
-            "session_id": row.get("session_id") or "",
-            "title": row.get("title") or "",
-            "as_of": row.get("updated_at") or "",
-        })
-        if len(layers) >= OVERLAY_MAX_LAYERS:
-            break
+        by_source.setdefault(str(row.get("source") or ""), []).append(row)
+    layers: list[dict] = []
+    added = True
+    while len(layers) < OVERLAY_MAX_LAYERS and added:
+        added = False
+        for rows in by_source.values():
+            if not rows:
+                continue
+            row = rows.pop(0)
+            layers.append({
+                "kind": "session",
+                "source": row.get("source") or "",
+                "session_id": row.get("session_id") or "",
+                "title": row.get("title") or "",
+                "as_of": row.get("updated_at") or "",
+            })
+            added = True
+            if len(layers) >= OVERLAY_MAX_LAYERS:
+                break
     return layers
 
 

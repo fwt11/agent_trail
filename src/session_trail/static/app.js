@@ -631,7 +631,10 @@ function showDetails(session, options = {}) {
   const handoff = document.getElementById("handoff-button");
   if (handoff) {
     handoff.hidden = !state.workbench.chat_enabled;
-    handoff.onclick = () => openHandoffDialog(`${session.source}:${session.session_id}`, session.workdir);
+    handoff.onclick = () => openHandoffDialog(
+      [{ source: session.source, session_id: session.session_id, title: session.title || "", updated_at: session.updated_at || "" }],
+      session.workdir,
+    );
   }
   resetDetailMessages(session);
   dialog.showModal();
@@ -639,20 +642,34 @@ function showDetails(session, options = {}) {
 }
 
 function setHandoffMode(mode) {
-  chatState.handoffMode = mode;
   const brief = document.getElementById("handoff-mode-brief");
-  const view = document.getElementById("handoff-mode-view");
+  // 多来源时简报模式不可用（构建器是单会话的），防御性回落到视图
+  if (mode === "brief" && brief && brief.disabled) mode = "view";
+  chatState.handoffMode = mode;
   if (brief) brief.classList.toggle("is-active", mode === "brief");
+  const view = document.getElementById("handoff-mode-view");
   if (view) view.classList.toggle("is-active", mode === "view");
   const desc = document.getElementById("handoff-desc");
   if (desc) desc.textContent = mode === "view" ? t("overlay.desc") : t("handoff.desc");
   const polish = document.querySelector(".handoff-polish");
   if (polish) polish.hidden = mode === "view";
+  const hint = document.getElementById("handoff-multi-hint");
+  if (hint) hint.hidden = !brief?.disabled;
 }
 
-function openHandoffDialog(sourceSession, workdir) {
-  chatState.handoffSource = { sourceSession, workdir: workdir || "" };
-  setHandoffMode("brief");
+function openHandoffDialog(sessions, workdir) {
+  // sessions：选中的会话行（可跨来源，新→旧）。单来源时保留 sourceSession 供简报模式用。
+  const list = Array.isArray(sessions) ? sessions : [];
+  const first = list[0] || null;
+  const multi = new Set(list.map((item) => item.source)).size > 1;
+  chatState.handoffSource = {
+    sessions: list,
+    workdir: workdir || "",
+    sourceSession: first && !multi ? `${first.source}:${first.session_id}` : null,
+  };
+  const brief = document.getElementById("handoff-mode-brief");
+  if (brief) brief.disabled = multi; // 先置状态，setHandoffMode 依据它决定多来源提示
+  setHandoffMode(multi ? "view" : "brief");
   const pills = document.getElementById("handoff-agents");
   pills.replaceChildren();
   const available = chatState.agents.filter((agent) => agent.available);
@@ -675,6 +692,34 @@ function openHandoffDialog(sourceSession, workdir) {
   document.getElementById("handoff-dialog").showModal();
 }
 
+// 选中来源 → overlay 层：每来源先取最近会话保证都有代表，再轮转补较新会话（≤8 层，服务端上限）
+function buildOverlayLayers(sessions) {
+  const bySource = new Map();
+  for (const item of sessions || []) {
+    if (!bySource.has(item.source)) bySource.set(item.source, []);
+    bySource.get(item.source).push(item);
+  }
+  const layers = [];
+  let added = true;
+  while (layers.length < 8 && added) {
+    added = false;
+    for (const list of bySource.values()) {
+      const item = list.shift();
+      if (!item) continue;
+      layers.push({
+        kind: "session",
+        source: item.source,
+        session_id: item.session_id,
+        title: item.title || "",
+        as_of: item.updated_at || "",
+      });
+      added = true;
+      if (layers.length >= 8) break;
+    }
+  }
+  return layers;
+}
+
 async function createHandoff() {
   const info = chatState.handoffSource;
   if (!info) return;
@@ -688,11 +733,14 @@ async function createHandoff() {
   button.disabled = true;
   try {
     const isView = chatState.handoffMode === "view";
+    // 视图层显式传层（用户选了什么来源就带什么）；没有会话行时让后端 auto 兜底
+    const layers = isView && info.sessions?.length ? buildOverlayLayers(info.sessions) : null;
     const result = await api(isView ? "/api/chat/overlay" : "/api/chat/handoff", {
       method: "POST",
       body: JSON.stringify(isView ? {
         target_source: target,
         workdir: info.workdir || null,
+        ...(layers?.length ? { layers } : {}),
       } : {
         source_session: info.sourceSession,
         target_source: target,
@@ -1002,6 +1050,7 @@ function setChatMode(mode) {
     chatState.thoughtNode = null;
     chatState.stepsNode = null;
     syncComposerState(); // 起始页没有"当前线程"，按钮状态按无回合复位
+    checkWorkdirHistory().catch(() => {}); // 交接面板的来源/计数会过期，进起始页时刷新
   } else {
     document.getElementById("workdir-row").hidden = true;
   }
@@ -1629,8 +1678,28 @@ async function checkWorkdirHistory() {
     if (!bySource.has(s.source)) bySource.set(s.source, []);
     bySource.get(s.source).push(s);
   }
-  panel.append(element("span", "workdir-history-title", t("workdir.history_detected")));
+  // 选择模型：来源可勾选（一个/多个/全部），勾选后 CTA 交接给当前选中的 Agent
+  const selected = new Set();
+  const head = element("div", "workdir-history-head");
+  head.append(element("span", "workdir-history-title", t("workdir.history_detected")));
+  const selectAll = element("button", "workdir-history-selectall text-button");
+  selectAll.type = "button";
+  head.append(selectAll);
+  panel.append(head);
   const sources = element("div", "workdir-history-sources");
+  const chips = new Map();
+  const cta = element("button", "workdir-history-cta button button-accent");
+  cta.type = "button";
+  cta.hidden = true;
+  const sync = () => {
+    for (const [source, chip] of chips) {
+      chip.classList.toggle("is-active", selected.has(source));
+    }
+    const all = selected.size === chips.size;
+    selectAll.textContent = all ? t("workdir.history_clear") : t("workdir.history_select_all");
+    cta.hidden = !selected.size;
+    if (selected.size) cta.textContent = t("workdir.history_handoff_cta", { n: String(selected.size) });
+  };
   for (const [source, sessions] of bySource) {
     const chip = element("button", "workdir-history-chip");
     chip.type = "button";
@@ -1639,13 +1708,26 @@ async function checkWorkdirHistory() {
       element("span", "", `${sourceLabel(source)} · ${sessions.length}`),
     );
     chip.addEventListener("click", () => {
-      // 打开交接/视图对话框：底层来源预选该来源会话，目标 agent 可选
-      const latest = sessions[0];
-      openHandoffDialog(`${latest.source}:${latest.session_id}`, workdir);
+      if (selected.has(source)) selected.delete(source);
+      else selected.add(source);
+      sync();
     });
+    chips.set(source, chip);
     sources.append(chip);
   }
-  panel.append(sources);
+  selectAll.addEventListener("click", () => {
+    const all = selected.size === chips.size;
+    if (all) selected.clear();
+    else for (const source of chips.keys()) selected.add(source);
+    sync();
+  });
+  cta.addEventListener("click", () => {
+    // 展开选中的会话行（组内已是新→旧），交给对话框：单来源简报/视图可选，多来源仅视图
+    const picked = others.filter((s) => selected.has(s.source));
+    openHandoffDialog(picked, workdir);
+  });
+  panel.append(sources, cta);
+  sync();
   panel.hidden = false;
 }
 

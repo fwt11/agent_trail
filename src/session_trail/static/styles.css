@@ -1157,6 +1157,10 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   background: rgba(247, 238, 217, .6);
 }
 .workdir-history-title { display: block; margin-bottom: 6px; color: #705626; font-size: 12px; }
+.workdir-history-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.workdir-history-head .workdir-history-title { margin-bottom: 0; }
+.workdir-history-selectall { flex: none; color: #705626; font-size: 12px; }
+.workdir-history-selectall:hover { color: var(--forest); }
 .workdir-history-sources { display: flex; flex-wrap: wrap; gap: 6px; }
 .workdir-history-chip {
   display: inline-flex;
@@ -1171,6 +1175,13 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   cursor: pointer;
 }
 .workdir-history-chip:hover { border-color: var(--forest); background: var(--white); }
+.workdir-history-chip.is-active {
+  border-color: var(--forest);
+  background: rgba(76, 133, 105, .12);
+  color: var(--forest);
+}
+.workdir-history-cta { margin-top: 8px; min-width: 140px; }
+.handoff-multi-hint { margin: 6px 0 0; color: var(--rust); font-size: 12px; }
 
 /* ---- 线程内换 Agent ---- */
 .agent-switch { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
