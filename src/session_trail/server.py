@@ -367,10 +367,13 @@ class LocalServer:
             if mime is not None and (not isinstance(mime, str) or len(mime) > 100):
                 raise ValueError("invalid attachment mime")
             if kind == "path":
-                # 同机零拷贝：文件浏览器/手输给出真实路径，agent 直读原文件。
+                # 同机零拷贝：文件浏览器/拖拽给出真实路径，agent 直读原文件。
                 path_value = att.get("path")
                 if not isinstance(path_value, str) or not path_value or len(path_value) > 1024:
                     raise ValueError("invalid attachment path")
+                if not Path(path_value).expanduser().is_file():
+                    # 文件夹 / 已被移动删除的文件：在这挡下，别让 agent 拿到读不了的 resource_link
+                    return 409, {"status": "unavailable", "message": "attachment not found"}
                 attachments.append({"kind": "path", "name": name, "path": path_value, "mime": mime or ""})
             elif kind == "upload":
                 # 拖拽/粘贴/跨机：浏览器只有内容，落盘到 chat_uploads/<线程>/。

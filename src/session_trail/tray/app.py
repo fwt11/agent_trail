@@ -25,6 +25,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -623,6 +624,109 @@ class SingleInstance:
 # -- GTK 托盘与窗口 ---------------------------------------------------------
 
 
+def _file_uri_to_path(uri: str) -> str | None:
+    """file:// 地址 → 本机绝对路径；其他 scheme 或没有路径返回 None。"""
+    parsed = urllib.parse.urlsplit(uri)
+    if parsed.scheme != "file" or not parsed.path or parsed.netloc not in ("", "localhost"):
+        return None
+    return urllib.request.url2pathname(parsed.path)
+
+
+def _bind_file_drop(view) -> None:
+    """文件拖入桥：把 GTK 层拿到的本机文件路径经 JS 交给页面，并挡住拖拽引发的导航。
+
+    WebKitGTK 的 drop 事件不给页面本机文件：dataTransfer.files 为空、uri-list
+    被清空。这里在 drop 时把 file:// 列表交给 window.sessionTrailNativeDrop，
+    页面按路径附件处理（与 ＋附件 的零拷贝引用一致）。页面据
+    window.__sessionTrailNativeDnd 判断桥在不在：有桥就等路径，没有才去解析
+    text/html 里的地址兜底。
+
+    另外 WebKitGTK 在目标刚变化的那次更新只派发 dragenter，dragover 要等下一次
+    移动事件；指针恰好停在新元素上就松手时页面收不到 drop，UI 进程会按默认行为
+    直接导航到 file://（整个界面被文件内容替换）。这里把窗口钉在本机服务上：
+    非 127.0.0.1 的导航一律忽略，附件照常由桥加上。
+    """
+    from gi.repository import GLib, WebKit2
+
+    state = {"context": None, "paths": [], "reset": 0, "pending": False}
+
+    def run_js(script: str) -> None:
+        GLib.idle_add(lambda: view.evaluate_javascript(script, -1, None, None, None, None))
+
+    def forward() -> None:
+        paths, state["paths"], state["pending"] = state["paths"], [], False
+        files = [path for path in paths if os.path.isfile(path)]
+        folders = sum(1 for path in paths if os.path.isdir(path))
+        payload = {"paths": files, "folders": folders}
+        run_js(f"window.sessionTrailNativeDrop && window.sessionTrailNativeDrop({json.dumps(payload)})")
+
+    def reset() -> bool:
+        state["paths"], state["pending"], state["reset"], state["context"] = [], False, 0, None
+        return False  # GLib.timeout_add 只跑一次
+
+    def on_load_changed(_view, event) -> None:
+        if event == WebKit2.LoadEvent.FINISHED:
+            run_js("window.__sessionTrailNativeDnd = true;")
+
+    def on_decide_policy(_view, decision, decision_type) -> bool:
+        if decision_type != WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+            return False
+        target = urllib.parse.urlsplit(decision.get_request().get_uri() or "")
+        local = target.scheme == "http" and target.hostname in ("127.0.0.1", "localhost", "::1")
+        if local or target.scheme == "about":
+            return False
+        decision.ignore()
+        return True
+
+    def on_drag_motion(_view, context, _x, _y, _time) -> bool:
+        if context is not state["context"]:  # 换了 context 就是一次新的拖拽
+            state["context"], state["paths"], state["pending"] = context, [], False
+        if state["reset"]:  # 离开后又回来了
+            GLib.source_remove(state["reset"])
+            state["reset"] = 0
+        return False
+
+    def on_drag_data_received(_view, context, _x, _y, selection, _info, _time) -> None:
+        if context is not state["context"]:
+            return
+        uris = selection.get_uris() or []
+        if not uris and selection.get_length():
+            # 只给 x-special/gnome-copied-files 的来源：首行 copy/cut，之后每行一个地址
+            lines = (selection.get_data() or b"").decode("utf-8", "replace").splitlines()
+            uris = [line for line in lines[1:] if line]
+        paths = [path for uri in uris if (path := _file_uri_to_path(uri))]
+        if paths:
+            state["paths"] = paths
+        if state["pending"]:
+            forward()
+
+    def on_drag_drop(_view, context, _x, _y, time) -> bool:
+        if context is not state["context"]:
+            return False
+        if state["paths"]:
+            forward()
+        else:  # motion 阶段没拿到数据：现在要一次，on_drag_data_received 里转发
+            state["pending"] = True
+            target = view.drag_dest_find_target(context, None)
+            if target is not None:
+                view.drag_get_data(context, target, time)
+        # 页面可能收不到 drop（见上），高亮由这里兜底清掉；idles 按入队顺序跑，先清再加附件
+        run_js("window.sessionTrailDragReset && window.sessionTrailDragReset()")
+        return False  # 不接管：页面自己的 drop 流程照常走
+
+    def on_drag_leave(_view, _context, _time) -> None:
+        run_js("window.sessionTrailDragReset && window.sessionTrailDragReset()")
+        if not state["reset"]:  # drop 前也会先来一次 leave，所以延迟清理而不是立刻清
+            state["reset"] = GLib.timeout_add(120, reset)
+
+    view.connect("load-changed", on_load_changed)
+    view.connect("decide-policy", on_decide_policy)
+    view.connect("drag-motion", on_drag_motion)
+    view.connect("drag-data-received", on_drag_data_received)
+    view.connect("drag-drop", on_drag_drop)
+    view.connect("drag-leave", on_drag_leave)
+
+
 def run_gtk(icon_path: Path, show: bool = False) -> int:
     # WebKit 的 DMABUF/GBM 渲染路径在无 DRM 权限的会话里分配缓冲失败
     # （KMS: DRM_IOCTL_MODE_CREATE_DUMB failed），窗口渲染一片空白。
@@ -775,6 +879,7 @@ def run_gtk(icon_path: Path, show: bool = False) -> int:
                 window.connect("delete-event", self.on_window_delete)
                 window.show_all()
                 self.window, self.view = window, view
+                _bind_file_drop(view)
             self.view.load_uri(url)
             self.window.present()
 

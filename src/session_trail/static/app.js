@@ -971,11 +971,10 @@ const chatState = {
   handoffSource: null,
   activeThreadId: null,
   activeThread: null,
-  activeTaskId: null,
-  streamingThreadId: null,
-  streaming: false,
-  streamAbort: null,
-  approvalTimer: null,
+  // 每个线程自己的进行中回合：threadId → { taskId, abort, text, thinking }
+  // 后端每线程独立 ACP 会话，多线程并发跑是常态；UI 按线程路由渲染。
+  streams: {},
+  approvalTimers: {},
   thoughtNode: null,
   stepsNode: null,
 };
@@ -1000,6 +999,9 @@ function setChatMode(mode) {
     document.getElementById("chat-context").textContent = "";
     document.getElementById("chat-messages").replaceChildren();
     for (const item of document.querySelectorAll(".thread-item")) item.classList.remove("is-active");
+    chatState.thoughtNode = null;
+    chatState.stepsNode = null;
+    syncComposerState(); // 起始页没有"当前线程"，按钮状态按无回合复位
   } else {
     document.getElementById("workdir-row").hidden = true;
   }
@@ -1179,7 +1181,31 @@ async function selectThread(threadId) {
     }
   }
   container.scrollTop = container.scrollHeight;
-  document.getElementById("chat-send").disabled = false;
+  // 该线程回合进行中：把累计的思考/正文接回视图（事件路由只在查看时写 DOM，
+  // 切走期间的输出都攒在 stream 缓冲里），后续事件从这里继续增量渲染。
+  const stream = chatState.streams[threadId];
+  if (stream) {
+    if (stream.thinking) {
+      const details = document.createElement("details");
+      details.className = "chat-thought";
+      details.open = true;
+      const body = element("div", "chat-thought-body", stream.thinking);
+      body.dataset.raw = stream.thinking;
+      details.append(element("summary", "", t("chat.thought_running")), body);
+      container.append(details);
+      chatState.thoughtNode = details;
+    }
+    if (stream.text) {
+      const bubble = makeMessageNode("assistant", markdownToHtml(stream.text), { streaming: true, agent: thread.source });
+      const body = bubble.querySelector(".md-body");
+      body.dataset.raw = stream.text;
+      body.dataset.shown = String(stream.text.length); // 渐显从全文起步，别把已显示内容重放一遍
+      container.append(bubble);
+    }
+    showTypingIndicator();
+  }
+  document.getElementById("chat-send").disabled = !!stream;
+  document.getElementById("chat-stop").hidden = !stream;
   updateComposerPlaceholder();
   loadThreadConfig(thread).catch(() => {});
   renderAgentSwitch(thread);
@@ -1259,7 +1285,7 @@ async function editMessage(thread, item) {
 }
 
 async function regenerateFrom(thread, userMsg) {
-  if (chatState.streaming) return;
+  if (chatState.streams[thread.id]) return;
   if (!window.confirm(t("chat.msg_regen_confirm"))) return;
   setChatMode("thread");
   try {
@@ -1271,9 +1297,8 @@ async function regenerateFrom(thread, userMsg) {
     showToast(error.payload?.message ? tb(error.payload.message) : t("chat.msg_delete_failed"));
     return;
   }
-  setStreaming(true);
-  chatState.streamingThreadId = thread.id;
-  chatState.activeThreadId = thread.id;
+  chatState.streams[thread.id] = { taskId: null, abort: null, text: "", thinking: "" };
+  syncComposerState();
   chatState.thoughtNode = null;
   chatState.stepsNode = null;
   const attachmentsPayload = (userMsg.attachments || [])
@@ -1287,7 +1312,6 @@ async function regenerateFrom(thread, userMsg) {
   container.append(bubble);
   showTypingIndicator();
   startApprovalPolling(thread.id);
-  let taskId = null;
   try {
     const result = await api("/api/chat/send", {
       method: "POST",
@@ -1297,14 +1321,16 @@ async function regenerateFrom(thread, userMsg) {
         attachments: attachmentsPayload.length ? attachmentsPayload : undefined,
       }),
     });
-    taskId = result.task_id;
-    chatState.activeTaskId = taskId;
+    chatState.streams[thread.id].taskId = result.task_id;
   } catch (error) {
-    setStreaming(false);
+    delete chatState.streams[thread.id];
+    syncComposerState();
+    removeTypingIndicator();
+    stopApprovalPolling(thread.id);
     container.append(element("div", "chat-error", error.payload?.message ? tb(error.payload.message) : t("chat.send_failed")));
     return;
   }
-  await consumeTaskStream(taskId);
+  await consumeTaskStream(thread.id);
 }
 
 // 线程内换 Agent（额度用完/换工具场景）：历史保留，新 agent 接手
@@ -1426,6 +1452,76 @@ function addContentAttachments(files) {
   }
   renderAttachList();
 }
+
+// file:// 地址 → 本机绝对路径；其他 scheme 或无路径返回 null。
+function fileUrlToPath(value) {
+  const text = String(value || "").trim();
+  if (!/^file:\/\//i.test(text)) return null;
+  try {
+    const url = new URL(text);
+    if (url.protocol !== "file:" || (url.host && url.host !== "localhost")) return null;
+    try {
+      return decodeURIComponent(url.pathname) || null;
+    } catch (error) {
+      return url.pathname || null; // 已解码的路径里带 % 字符
+    }
+  } catch (error) {
+    return null;
+  }
+}
+
+// 拖放数据 → 附件原料：File 走内容上传，file:// 地址走路径引用（与 ＋附件 一致，零拷贝、无 6MB 限制）。
+// - Chrome/WebView2：drop 时 dataTransfer.files 有文件。
+// - WebKitGTK（Linux 托盘窗口）：files 为空、uri-list 被清空，只剩 text/html 里 <a> 的文本
+//   还带着 file:// 地址；有原生桥（tray/app.py）时等桥给路径，没有才解析这段文本兜底。
+function collectDroppedItems(dataTransfer) {
+  const result = { files: [], paths: [], folders: 0 };
+  const items = Array.from(dataTransfer?.items || []);
+  for (const item of items) {
+    if (item.kind !== "file") continue;
+    const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : item.mozGetAsEntry ? item.mozGetAsEntry() : null;
+    if (entry && entry.isDirectory) {
+      result.folders += 1;
+      continue;
+    }
+    const file = item.getAsFile();
+    if (file) result.files.push(file);
+  }
+  if (!items.length) result.files.push(...Array.from(dataTransfer?.files || []));
+
+  if (!window.__sessionTrailNativeDnd) {
+    const paths = new Set();
+    const candidates = [dataTransfer?.getData("text/uri-list"), dataTransfer?.getData("text/plain")];
+    const html = dataTransfer?.getData("text/html");
+    // DOMParser 解析出的文档是惰性的：不执行脚本、不加载图片，拖入的链接内容不会在这里跑起来
+    if (html) candidates.push(new DOMParser().parseFromString(html, "text/html").body?.textContent || "");
+    for (const text of candidates) {
+      for (const token of String(text || "").split(/\s+/)) {
+        const path = fileUrlToPath(token);
+        if (path) paths.add(path);
+      }
+    }
+    result.paths.push(...paths);
+  }
+  return result;
+}
+
+function addDroppedItems({ files, paths, folders }) {
+  for (const path of paths) addPathAttachment(path);
+  addContentAttachments(files);
+  if (folders) showToast(t("chat.attach_folder_unsupported"));
+  else if (!files.length && !paths.length && !window.__sessionTrailNativeDnd) {
+    showToast(t("chat.attach_drop_unreadable"));
+  }
+}
+
+// 托盘原生桥：GTK 层拿到的本机文件路径（folders 是被挡下的文件夹数量）。
+window.sessionTrailNativeDrop = (payload) => {
+  const paths = Array.isArray(payload?.paths) ? payload.paths : [];
+  const folders = Number(payload?.folders) || 0;
+  for (const path of paths) addPathAttachment(path);
+  if (folders) showToast(t("chat.attach_folder_unsupported"));
+};
 
 function readUploadAttachment(att) {
   return new Promise((resolve, reject) => {
@@ -1823,27 +1919,43 @@ function handleToolEvent(tool) {
   container.scrollTop = container.scrollHeight;
 }
 
-function handleChatEvent(event) {
+// 流式事件按线程路由：累计进该线程的 stream 缓冲，只有"正在查看这个线程"
+// 才写 DOM。切到别的线程时其他线程的回合照跑，切回来由 selectThread 用缓冲恢复。
+function handleChatEvent(threadId, event) {
+  const stream = chatState.streams[threadId];
+  if (!stream) return;
+  const displayed = chatState.activeThreadId === threadId;
   const container = document.getElementById("chat-messages");
-  removeTypingIndicator();
+  if (displayed) removeTypingIndicator();
   if (event.type === "thought" && event.text) {
-    appendThought(event.text);
+    stream.thinking += event.text;
+    if (displayed) appendThought(event.text);
     return;
   }
   if (event.type === "tool" && event.tool) {
-    handleToolEvent(event.tool);
+    if (displayed) handleToolEvent(event.tool);
     return;
   }
   if (event.type === "title" && event.text) {
-    document.getElementById("chat-title").textContent = event.text;
+    if (displayed) document.getElementById("chat-title").textContent = event.text;
     loadChatThreads().catch(() => {});
     return;
   }
   if (event.type === "text" && event.text) {
+    // 与 DOM 侧同一条合并规则：replace 整段替换最后一段，delta 续写，否则开新段
+    if (event.replace) {
+      const boundary = stream.text.lastIndexOf("\n\n");
+      stream.text = boundary >= 0 ? stream.text.slice(0, boundary + 2) + event.text : event.text;
+    } else if (event.delta && stream.text) {
+      stream.text += event.text;
+    } else {
+      stream.text += (stream.text ? "\n\n" : "") + event.text;
+    }
+    if (!displayed) return;
     settleThought();
     let bubble = container.querySelector(".chat-msg.is-streaming:last-of-type");
     if (!bubble) {
-      const thread = chatState.threads.find((item) => item.id === chatState.activeThreadId);
+      const thread = chatState.threads.find((item) => item.id === threadId);
       bubble = makeMessageNode("assistant", "", { streaming: true, agent: thread ? thread.source : null });
       container.append(bubble);
     }
@@ -1861,12 +1973,15 @@ function handleChatEvent(event) {
   }
   if (event.type === "error") {
     settleThought();
-    const bubble = container.querySelector(".chat-msg.is-streaming:last-of-type");
-    if (bubble) bubble.classList.remove("is-streaming");
-    const note = element("div", "chat-error", event.text || t("chat.agent_error"));
-    container.append(note);
-    container.scrollTop = container.scrollHeight;
-    return;
+    if (displayed) {
+      const bubble = container.querySelector(".chat-msg.is-streaming:last-of-type");
+      if (bubble) bubble.classList.remove("is-streaming");
+      const note = element("div", "chat-error", event.text || t("chat.agent_error"));
+      container.append(note);
+      container.scrollTop = container.scrollHeight;
+    } else {
+      showToast(event.text || t("chat.agent_error"));
+    }
   }
   if (event.type === "done") {
     settleThought();
@@ -1875,33 +1990,42 @@ function handleChatEvent(event) {
   }
 }
 
-function setStreaming(streaming) {
-  chatState.streaming = streaming;
-  document.getElementById("chat-send").disabled = streaming;
-  document.getElementById("chat-stop").hidden = !streaming;
+// 输入区状态跟随"正在查看的线程"：它在跑就禁发+显示停止，否则可发送
+function syncComposerState() {
+  const stream = chatState.streams[chatState.activeThreadId];
+  document.getElementById("chat-send").disabled = !!stream;
+  document.getElementById("chat-stop").hidden = !stream;
 }
 
 async function sendPrompt() {
   const input = document.getElementById("chat-input");
   const prompt = input.value.trim();
-  if ((!prompt && !chatState.attachments.length) || chatState.streaming) return;
+  if ((!prompt && !chatState.attachments.length) || chatState.streams[chatState.activeThreadId]) return;
   // AionUI 式直达：不先建线程，直接输入即开聊（按当前选中 Agent 创建）。
   if (!chatState.activeThreadId) {
     const thread = await createThread();
     if (!thread) return;
   }
-  setStreaming(true);
-  chatState.streamingThreadId = chatState.activeThreadId;
+  const threadId = chatState.activeThreadId;
+  chatState.streams[threadId] = { taskId: null, abort: null, text: "", thinking: "" };
+  syncComposerState();
   chatState.thoughtNode = null;
   chatState.stepsNode = null;
-  // 附件负载：路径引用直传；内容上传读为 base64。
+  // 附件负载：路径引用直传；内容上传读为 base64。读失败（如拖入的文件夹）就退回可发送状态。
   const attachmentsPayload = [];
-  for (const att of chatState.attachments) {
-    if (att.kind === "path") {
-      attachmentsPayload.push({ kind: "path", name: att.name, path: att.path });
-    } else {
-      attachmentsPayload.push(await readUploadAttachment(att));
+  try {
+    for (const att of chatState.attachments) {
+      if (att.kind === "path") {
+        attachmentsPayload.push({ kind: "path", name: att.name, path: att.path });
+      } else {
+        attachmentsPayload.push(await readUploadAttachment(att));
+      }
     }
+  } catch (error) {
+    delete chatState.streams[threadId];
+    syncComposerState();
+    showToast(t("chat.attachment_failed"));
+    return;
   }
   const bubble = makeMessageNode("user", markdownToHtml(prompt));
   renderMessageAttachments(bubble, attachmentsPayload.map((item) => ({ ...item, kind: item.kind })), { previewByUrl: false });
@@ -1912,36 +2036,38 @@ async function sendPrompt() {
   chatState.attachments = [];
   renderAttachList();
   showTypingIndicator();
-  startApprovalPolling(chatState.activeThreadId);
-  let taskId = null;
+  startApprovalPolling(threadId);
   try {
     const result = await api("/api/chat/send", {
       method: "POST",
       body: JSON.stringify({
-        thread_id: chatState.activeThreadId,
+        thread_id: threadId,
         prompt,
         attachments: attachmentsPayload.length ? attachmentsPayload : undefined,
       }),
     });
-    taskId = result.task_id;
-    chatState.activeTaskId = taskId;
+    chatState.streams[threadId].taskId = result.task_id;
   } catch (error) {
-    setStreaming(false);
-    chatState.streamingThreadId = null;
+    delete chatState.streams[threadId];
+    syncComposerState();
+    removeTypingIndicator();
+    stopApprovalPolling(threadId);
     const message = error.payload?.message ? tb(error.payload.message) : t("chat.send_failed");
     container.append(element("div", "chat-error", message));
     return;
   }
-  await consumeTaskStream(taskId);
+  await consumeTaskStream(threadId);
 }
 
-// SSE 事件流消费（sendPrompt 与消息"重新生成"共用）
-async function consumeTaskStream(taskId) {
-  const container = document.getElementById("chat-messages");
+// SSE 事件流消费（sendPrompt 与消息"重新生成"共用），按线程路由渲染
+async function consumeTaskStream(threadId) {
+  const stream = chatState.streams[threadId];
+  if (!stream) return;
   const abort = new AbortController();
-  chatState.streamAbort = abort;
+  stream.abort = abort;
+  syncComposerState();
   try {
-    const response = await fetch(`/api/chat/stream?task=${encodeURIComponent(taskId)}`, {
+    const response = await fetch(`/api/chat/stream?task=${encodeURIComponent(stream.taskId)}`, {
       headers: { "X-Session-Trail-Key": apiKey },
       signal: abort.signal,
     });
@@ -1958,45 +2084,47 @@ async function consumeTaskStream(taskId) {
         const line = chunk.split("\n").find((item) => item.startsWith("data: "));
         if (!line) continue;
         try {
-          handleChatEvent(JSON.parse(line.slice(6)));
+          handleChatEvent(threadId, JSON.parse(line.slice(6)));
         } catch (error) { /* 事件行不完整时忽略 */ }
       }
     }
   } catch (error) {
-    if (!abort.signal.aborted) {
-      container.append(element("div", "chat-error", t("chat.stream_failed")));
+    if (!abort.signal.aborted && chatState.activeThreadId === threadId) {
+      document.getElementById("chat-messages").append(element("div", "chat-error", t("chat.stream_failed")));
     }
   } finally {
-    setStreaming(false);
-    removeTypingIndicator();
-    stopApprovalPolling();
-    chatState.streamAbort = null;
-    chatState.streamingThreadId = null;
-    chatState.thoughtNode = null;
-    chatState.stepsNode = null;
-    // 服务端在回合结束时才落盘，流结束后拉一次持久化历史。
-    if (chatState.activeThreadId) {
-      selectThread(chatState.activeThreadId).catch(() => {});
+    delete chatState.streams[threadId];
+    syncComposerState();
+    stopApprovalPolling(threadId);
+    // 该线程正在看：清打字指示并重拉持久化历史；没在看就等下次打开时从 store 读
+    if (chatState.activeThreadId === threadId) {
+      removeTypingIndicator();
+      chatState.thoughtNode = null;
+      chatState.stepsNode = null;
+      selectThread(threadId).catch(() => {});
     }
     loadChatThreads().catch(() => {});
   }
 }
 
 async function stopChat() {
-  if (!chatState.activeTaskId) return;
+  const stream = chatState.streams[chatState.activeThreadId];
+  if (!stream) return;
   try {
-    await api("/api/chat/cancel", { method: "POST", body: JSON.stringify({ task_id: chatState.activeTaskId }) });
+    await api("/api/chat/cancel", { method: "POST", body: JSON.stringify({ task_id: stream.taskId }) });
     showToast(t("chat.stop_sent"));
   } catch (error) {
     showToast(t("chat.stop_failed"));
   }
-  if (chatState.streamAbort) chatState.streamAbort.abort();
+  if (stream.abort) stream.abort.abort();
 }
 
 // ---- 工具审批（ACP request_permission）----
 
+// 审批轮询按线程独立进行（多线程并发跑时各自的 request_permission 互不干扰）；
+// 卡片只在"正在查看该线程"时渲染，避免别的线程的审批卡进当前视图。
 function startApprovalPolling(threadId) {
-  stopApprovalPolling();
+  stopApprovalPolling(threadId);
   const poll = async () => {
     let result;
     try {
@@ -2004,18 +2132,22 @@ function startApprovalPolling(threadId) {
     } catch (error) {
       return;
     }
-    renderApprovals(result.approvals || []);
+    if (chatState.activeThreadId === threadId) renderApprovals(result.approvals || []);
   };
   poll().catch(() => {});
-  chatState.approvalTimer = setInterval(() => poll().catch(() => {}), 2000);
+  chatState.approvalTimers[threadId] = setInterval(() => poll().catch(() => {}), 2000);
 }
 
-function stopApprovalPolling() {
-  if (chatState.approvalTimer) {
-    clearInterval(chatState.approvalTimer);
-    chatState.approvalTimer = null;
+function stopApprovalPolling(threadId) {
+  if (threadId === undefined) {
+    for (const id of Object.keys(chatState.approvalTimers)) stopApprovalPolling(id);
+    return;
   }
-  renderApprovals([]);
+  if (chatState.approvalTimers[threadId]) {
+    clearInterval(chatState.approvalTimers[threadId]);
+    delete chatState.approvalTimers[threadId];
+  }
+  if (chatState.activeThreadId === threadId) renderApprovals([]);
 }
 
 function renderApprovals(approvals) {
@@ -2282,7 +2414,7 @@ function bindControls() {
       sendPrompt();
     }
   });
-  // 附件：+ 按钮走服务端文件浏览器（零拷贝路径引用）；文件输入/粘贴/拖拽走内容上传。
+  // 附件：+ 按钮走服务端文件浏览器（零拷贝路径引用）；文件输入/粘贴走内容上传。
   document.getElementById("chat-attach").addEventListener("click", () => {
     openFsDialog("file", (entry) => addPathAttachment(entry.path, entry.name));
   });
@@ -2299,18 +2431,45 @@ function bindControls() {
       addContentAttachments(files);
     }
   });
-  const composer = input.closest(".composer");
-  composer.addEventListener("dragover", (event) => {
-    event.preventDefault();
-    composer.classList.add("is-dragover");
+  // 拖拽：整块聊天区（起始页、消息流、输入框）都是投放区。文档级接管是因为文件落在
+  // 投放区外时 WebView 会默认导航到 file://，整个界面被文件内容替换掉。
+  const chatArea = document.getElementById("chat-area");
+  let dragDepth = 0;
+  const isFileDrag = (event) => {
+    const list = Array.from(event.dataTransfer?.types || []);
+    return list.includes("Files") || list.includes("text/uri-list");
+  };
+  const setDragActive = (active) => chatArea.classList.toggle("is-file-dragover", active);
+  const resetFileDrag = () => {
+    dragDepth = 0;
+    setDragActive(false);
+  };
+  document.addEventListener("dragenter", (event) => {
+    if (!isFileDrag(event)) return;
+    dragDepth += 1;
+    setDragActive(chatArea.contains(event.target));
   });
-  composer.addEventListener("dragleave", () => composer.classList.remove("is-dragover"));
-  composer.addEventListener("drop", (event) => {
+  document.addEventListener("dragover", (event) => {
+    if (!isFileDrag(event)) return;
     event.preventDefault();
-    composer.classList.remove("is-dragover");
-    const files = [...(event.dataTransfer?.files || [])];
-    if (files.length) addContentAttachments(files);
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    setDragActive(chatArea.contains(event.target));
   });
+  document.addEventListener("dragleave", (event) => {
+    if (!isFileDrag(event)) return;
+    dragDepth = event.relatedTarget ? dragDepth - 1 : 0;
+    if (dragDepth <= 0) resetFileDrag();
+  });
+  document.addEventListener("drop", (event) => {
+    if (!isFileDrag(event)) return;
+    event.preventDefault();
+    resetFileDrag();
+    if (chatArea.contains(event.target)) addDroppedItems(collectDroppedItems(event.dataTransfer));
+  });
+  // 拖拽进行中不会有普通 mousemove，所以它一到就说明拖拽已经结束：兜底清高亮
+  document.addEventListener("mousemove", () => { if (dragDepth) resetFileDrag(); });
+  // 托盘原生桥在 drop / 离开窗口时调用：WebKitGTK 在时序竞争下不给页面 drop 事件（见 tray/app.py）
+  window.sessionTrailDragReset = resetFileDrag;
   bindFsDialog();
   document.getElementById("handoff-close").addEventListener("click", () => {
     document.getElementById("handoff-dialog").close();

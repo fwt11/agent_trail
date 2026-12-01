@@ -1013,8 +1013,19 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   border-radius: 6px;
   display: block;
 }
-.composer.is-dragover { outline: 2px dashed var(--forest); outline-offset: -4px; }
-.composer.is-dragover textarea { border-color: var(--forest); }
+/* 拖入文件：整块聊天区高亮。覆盖层不接收指针，drop 仍落在下面的元素上。 */
+.chat-area { position: relative; }
+.chat-drop-overlay {
+  position: absolute; inset: 8px; z-index: 5;
+  display: none; align-items: center; justify-content: center;
+  border: 2px dashed var(--forest); border-radius: 8px;
+  background: rgba(251, 250, 246, .86); /* var(--card) */
+  color: var(--forest); font-size: 15px; font-weight: 500; pointer-events: none;
+}
+.chat-area.is-file-dragover .chat-drop-overlay { display: flex; }
+/* 拖文件期间整块区域是唯一的投放目标。WebKitGTK 在目标刚变化的那次更新只派发 dragenter，
+   dragover 要等下一次移动；元素边界越多，越容易在松手时撞上"最后一个目标未接受"。 */
+.chat-area.is-file-dragover * { pointer-events: none; }
 
 /* ---- 版本角标 ---- */
 .update-badge {
