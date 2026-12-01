@@ -93,9 +93,12 @@ _MENU_XML = """
       <arg name="timestamp" type="u" direction="in"/>
     </method>
     <signal name="ItemsPropertiesUpdated">
-      <arg name="revision" type="u" direction="out"/>
       <arg name="updatedProps" type="a(ia{sv})" direction="out"/>
       <arg name="removedIds" type="as" direction="out"/>
+    </signal>
+    <signal name="LayoutUpdated">
+      <arg name="revision" type="u" direction="out"/>
+      <arg name="root" type="i" direction="out"/>
     </signal>
   </interface>
 </node>
@@ -159,6 +162,7 @@ class SniTray:
         self._icon = load_icon_argb(icon_path)
         self._specs: list[MenuSpec] = []
         self._revision = 0
+        self._fetched_revision = -1  # 面板上次拉取布局时的 revision；-1 = 还没拉过
         self._registrations: list[int] = []
         self._owner_id = 0
         self._connection: Gio.DBusConnection | None = None
@@ -300,6 +304,7 @@ class SniTray:
         if method == "GetLayout":
             parent, _depth, _names = args
             _log(f"GetLayout(parent={parent})")
+            self._fetched_revision = self._revision
             children = []
             if parent == 0:
                 for item_id in range(1, len(self._specs) + 1):
@@ -321,7 +326,9 @@ class SniTray:
             ))
             return
         if method == "AboutToShow":
-            invocation.return_value(GLib.Variant("(b)", (False,)))
+            # 规范语义：菜单自上次拉取后有没有变化。返回 False 面板就会一直
+            # 渲染注册那一刻缓存的旧菜单（状态行永远停在"启动中"）。
+            invocation.return_value(GLib.Variant("(b)", (self._revision != self._fetched_revision,)))
             return
         if method == "GetGroupProperties":
             ids = args[0]
@@ -354,12 +361,22 @@ class SniTray:
             for item_id in range(1, len(specs) + 1)
         ]
         try:
+            # 规范通知双通道：LayoutUpdated 告知面板"重新拉取布局"，
+            # ItemsPropertiesUpdated 直接推本次变化的属性。前者是面板
+            # 缓存失效的主信号；后者签名必须与规范一致（不带 revision）。
+            self._connection.emit_signal(
+                None,
+                MENU_PATH,
+                "com.canonical.dbusmenu",
+                "LayoutUpdated",
+                GLib.Variant("(ui)", (self._revision, 0)),
+            )
             self._connection.emit_signal(
                 None,
                 MENU_PATH,
                 "com.canonical.dbusmenu",
                 "ItemsPropertiesUpdated",
-                GLib.Variant("(ua(ia{sv})as)", (self._revision, updated, [])),
+                GLib.Variant("(a(ia{sv})as)", (updated, [])),
             )
         except Exception:
             pass

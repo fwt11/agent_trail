@@ -20,3 +20,8 @@
   （`syncComposerState`），停止只取消所看线程的任务。后端本就每线程独立 ACP 会话，支持并发，
   无后端改动。实测确认：旧代码里回合并不会被杀，是 UI 渲染泄漏 + 视图重建让它"看起来停了"。
 - 2026-12-01 审批轮询（request_permission）同样按线程独立轮询，卡片只在查看对应线程时渲染。
+- 2026-12-02 托盘 dbusmenu 按 spec 补齐刷新语义：AboutToShow 用 dirty-flag 答复（revision !=
+  上次被面板 GetLayout 的 revision），set_menu 发 LayoutUpdated(revision, 0)，ItemsPropertiesUpdated
+  签名修正为规范的 a(ia{sv})as（原先多带 revision 且从未发 LayoutUpdated）。起因：dde 面板只在
+  注册时 GetLayout 一次，此后全信 AboutToShow=False 用缓存，菜单状态行永远停在注册瞬间的
+  "启动中"（服务实际早就在跑）。
