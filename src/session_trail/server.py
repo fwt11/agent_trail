@@ -247,8 +247,9 @@ class LocalServer:
         root = self.chat.uploads_dir if self.chat is not None else None
         if root is None:
             raise ValueError("uploads unavailable")
-        target = (root / relative).resolve()
-        if not str(target).startswith(str(root.resolve())):
+        resolved_root = root.resolve()
+        target = (resolved_root / relative).resolve()
+        if not target.is_relative_to(resolved_root):
             raise ValueError("invalid file reference")
         if not target.is_file():
             raise ValueError("file not found")

@@ -32,10 +32,13 @@ from .models import ChatThread
 from .store import LocalStore
 
 MAX_CONCURRENT_TASKS = 4
+MAX_USER_ATTACHMENTS = 8
 TASK_TIMEOUT_SECONDS = 600.0
 CANCEL_GRACE_SECONDS = 8.0
 DEFAULT_MAX_PROMPT_CHARS = 8000
 TITLE_MAX_CHARS = 60
+# 系统自动注入的上下文附件文件名（与用户本轮上传/拖入附件区分，不滚雪球写进后续用户消息）
+SYSTEM_SEED_NAMES = frozenset({"handoff.md", "transcript.md", "overlay-context.md", "thread-history.md"})
 # 已结束任务在注册表里保留一段时间：SSE 晚到也能重放（断线重连同理）。
 TASK_RETENTION_SECONDS = 900.0
 TASK_RETENTION_MAX = 64
@@ -200,8 +203,12 @@ class ChatManager:
         self.probe_configs = probe_configs
         self.data_dir = self.uploads_dir.parent if self.uploads_dir else None
         self._turns: dict[str, _TurnBase] = {}
+        self._starting_threads: set[str] = set()
         self._acp_clients: dict[str, tuple[AcpClient, float]] = {}
-        self._approvals: dict[str, tuple[threading.Event, dict]] = {}
+        self._thread_init_locks: dict[str, threading.Lock] = {}
+        self._needs_history_recovery: set[str] = set()
+        # approval_id → (thread_id, decided_event, decision_dict)
+        self._approvals: dict[str, tuple[str, threading.Event, dict]] = {}
         # 每个来源最近一次会话的 configOptions（模型/思考强度/模式选项），
         # 供起始页在会话建立前渲染选择器。磁盘缓存让切换 agent 时 chips
         # 立即显示（真实获取异步刷新）。
@@ -739,9 +746,11 @@ class ChatManager:
             if fallback is None:
                 raise ChatError(f"{new_source} is currently rate-limited")
         self.store.set_thread_source(thread_id, new_source)
-        # 旧 ACP 会话关闭（不再需要）
+        # 唤醒旧线程挂起审批并关闭旧 ACP 会话（不再需要）
+        self._cancel_thread_approvals(thread_id)
         with self._acp_lock:
             old_client = self._acp_clients.pop(thread_id, None)
+            self._needs_history_recovery.discard(thread_id)
         if old_client is not None:
             old_client[0].close()
         self.store.set_thread_acp_session(thread_id, None)
@@ -781,15 +790,20 @@ class ChatManager:
 
     def delete_messages_from(self, thread_id: str, message_id: int) -> int:
         """删除一条消息及其后全部消息；并重置会话引用——ACP 原生会话里
-        仍记着被删内容，下回合须新开会话（上下文从当前残留重建）。"""
+        仍记着被删内容，下回合须新开会话并从当前残留历史重建上下文。"""
         thread = self.store.get_thread(thread_id)
         if thread is None:
             raise ChatError("thread not found")
         deleted = self.store.delete_messages_from(thread_id, message_id, utc_now())
         if deleted == 0:
             raise ChatError("message not found")
+        self._cancel_thread_approvals(thread_id)
         with self._acp_lock:
             client = self._acp_clients.pop(thread_id, None)
+            if self.store.thread_messages(thread_id):
+                self._needs_history_recovery.add(thread_id)
+            else:
+                self._needs_history_recovery.discard(thread_id)
         if client is not None:
             client[0].close()
         self.store.set_thread_acp_session(thread_id, None)
@@ -833,7 +847,7 @@ class ChatManager:
             raise ChatError(f"prompt exceeds {max_chars} characters")
         # 附件统一为路径引用：kind=path（零拷贝）与 kind=upload（已由
         # server 落盘）在 agent 视角等价——都是本机可读的文件路径。
-        normalized: list[dict] = []
+        user_attachments: list[dict] = []
         for att in attachments or []:
             path_value = att.get("path")
             if not isinstance(path_value, str) or not path_value:
@@ -841,70 +855,101 @@ class ChatManager:
             path_obj = Path(path_value).expanduser()
             if not path_obj.is_file():
                 raise ChatError(f"attachment missing: {path_obj.name}")
-            normalized.append({
+            user_attachments.append({
                 "kind": att.get("kind") or "upload",
                 "name": str(att.get("name") or path_obj.name)[:200],
                 "path": str(path_obj),
                 "mime": str(att.get("mime") or ""),
             })
-        # 种子/注入附件并入（零拷贝 resource_link 通道）：交接线程的
-        # handoff 文档、会话视图、换 Agent 的自层注入都在此汇合。取最早
-        # 的种子 + 最新一条注入（去重），新 agent 每回合都能拿到全部视图。
-        existing = self.store.thread_messages(thread_id)
-        seeds = [m for m in existing if m.role == "user" and m.attachments]
-        picked_seeds = []
-        if seeds:
-            picked_seeds.append(seeds[0])
-            if seeds[-1] is not seeds[0]:
-                picked_seeds.append(seeds[-1])
-        for seed in picked_seeds:
-            for att in seed.attachments:
-                if att.get("path") and Path(att["path"]).is_file():
-                    if not any(item["path"] == att["path"] for item in normalized):
-                        normalized.append({
-                            "kind": att.get("kind") or "upload",
-                            "name": str(att.get("name") or "")[:200],
-                            "path": att["path"],
-                            "mime": str(att.get("mime") or ""),
-                        })
-        if len(normalized) > 8:
+        if len(user_attachments) > MAX_USER_ATTACHMENTS:
             raise ChatError("too many attachments")
-        self.store.append_chat_message(
-            thread_id, "user", prompt, utc_now(), attachments=normalized or None
-        )
-        # 长会话治理：历史超过阈值时记录 compaction 触发点（第一期只落
-        # marker；摘要策略后定，届时已有触发历史可回放）。
-        history_count = len(self.store.thread_messages(thread_id))
-        if history_count >= HISTORY_COMPACTION_THRESHOLD:
+
+        # 并发限流 + 同线程防重入 + 清理已过期任务（在写库前原子占位）
+        with self._lock:
+            self._prune_locked()
+            active_turns = [t for t in self._turns.values() if t.finished_at is None]
+            if thread_id in self._starting_threads or any(t.thread_id == thread_id for t in active_turns):
+                raise ChatError("thread already running")
+            if len(active_turns) + len(self._starting_threads) >= MAX_CONCURRENT_TASKS:
+                raise ChatError("too many running chats")
+            self._starting_threads.add(thread_id)
+
+        try:
+            # 区分「用户本轮附件」与「系统上下文种子附件」：
+            # - chat_messages 只保存用户本轮自己的附件，彻底避免旧附件滚雪球；
+            # - 仅当底层尚无已建立会话（首次启动 / 交接首轮 / 视图首轮 / 换 Agent 首轮）
+            #   时，把系统种子附件（handoff.md / transcript.md / overlay-context.md /
+            #   thread-history.md）并入发给 Agent 的 prompt_attachments。
+            prompt_attachments: list[dict] = list(user_attachments)
+            if not thread.acp_session_id and not thread.session_ref:
+                existing = self.store.thread_messages(thread_id)
+                seed_msgs = [
+                    m for m in existing
+                    if m.role == "user" and any(a.get("name") in SYSTEM_SEED_NAMES for a in (m.attachments or []))
+                ]
+                picked_seeds = []
+                if seed_msgs:
+                    picked_seeds.append(seed_msgs[0])
+                    if seed_msgs[-1] is not seed_msgs[0]:
+                        picked_seeds.append(seed_msgs[-1])
+                for seed in picked_seeds:
+                    for att in seed.attachments:
+                        if att.get("name") not in SYSTEM_SEED_NAMES:
+                            continue
+                        if att.get("path") and Path(att["path"]).is_file():
+                            if not any(item["path"] == att["path"] for item in prompt_attachments):
+                                prompt_attachments.append({
+                                    "kind": att.get("kind") or "upload",
+                                    "name": str(att.get("name") or "")[:200],
+                                    "path": att["path"],
+                                    "mime": str(att.get("mime") or ""),
+                                })
             self.store.append_chat_message(
-                thread_id, "system",
-                f"[compaction-point] 历史已达 {history_count} 条（阈值 {HISTORY_COMPACTION_THRESHOLD}）",
-                utc_now(),
+                thread_id, "user", prompt, utc_now(), attachments=user_attachments or None
             )
-        if thread.title in ("", "New chat", "新对话"):
-            # 首条消息自动命名线程（AionUI 式体验）。
-            title = prompt.replace("\n", " ")[:TITLE_MAX_CHARS].strip() or "New chat"
-            self.store.rename_thread(thread.id, title, utc_now())
-        if backend.acp_command is not None or backend.acp_command_builder is not None:
-            acp_command = backend.resolve_acp_command()
-            if acp_command is not None:
-                turn: _TurnBase = _AcpTurn(
-                    manager=self, thread=thread, prompt=prompt, backend=backend,
-                    acp_command=acp_command, attachments=normalized,
+            # 长会话治理：自上次 [compaction-point] 以来每累积满阈值条非系统消息记一次 marker
+            all_msgs = self.store.thread_messages(thread_id)
+            since_marker = 0
+            for msg in reversed(all_msgs):
+                if msg.role == "system" and msg.text.startswith("[compaction-point]"):
+                    break
+                if msg.role != "system":
+                    since_marker += 1
+            if since_marker >= HISTORY_COMPACTION_THRESHOLD:
+                self.store.append_chat_message(
+                    thread_id, "system",
+                    f"[compaction-point] 历史已达 {len(all_msgs)} 条（阈值 {HISTORY_COMPACTION_THRESHOLD}）",
+                    utc_now(),
                 )
+            if thread.title in ("", "New chat", "新对话"):
+                # 首条消息自动命名线程（AionUI 式体验）。
+                title = prompt.replace("\n", " ")[:TITLE_MAX_CHARS].strip() or "New chat"
+                self.store.rename_thread(thread.id, title, utc_now())
+            if backend.acp_command is not None or backend.acp_command_builder is not None:
+                acp_command = backend.resolve_acp_command()
+                if acp_command is not None:
+                    turn: _TurnBase = _AcpTurn(
+                        manager=self, thread=thread, prompt=prompt, backend=backend,
+                        acp_command=acp_command, attachments=prompt_attachments,
+                    )
+                else:
+                    # ACP 依赖（如 npx 适配器）不可用：回退 one-shot。
+                    turn = _ChatTask(
+                        manager=self, thread=thread, prompt=prompt, backend=backend,
+                        executable=executable, attachments=prompt_attachments,
+                    )
             else:
-                # ACP 依赖（如 npx 适配器）不可用：回退 one-shot。
                 turn = _ChatTask(
                     manager=self, thread=thread, prompt=prompt, backend=backend,
-                    executable=executable, attachments=normalized,
+                    executable=executable, attachments=prompt_attachments,
                 )
-        else:
-            turn = _ChatTask(
-                manager=self, thread=thread, prompt=prompt, backend=backend,
-                executable=executable, attachments=normalized,
-            )
-        with self._lock:
-            self._turns[turn.task_id] = turn
+            with self._lock:
+                self._turns[turn.task_id] = turn
+                self._starting_threads.discard(thread_id)
+        except Exception:
+            with self._lock:
+                self._starting_threads.discard(thread_id)
+            raise
         turn.start()
         return turn.task_id
 
@@ -929,10 +974,52 @@ class ChatManager:
             entry = self._approvals.get(approval_id)
         if entry is None:
             return False
-        decided, decision = entry
+        _tid, decided, decision = entry
         decision["option_id"] = option_id
         decided.set()
         return True
+
+    def _cancel_thread_approvals(self, thread_id: str | None = None) -> None:
+        """唤醒并取消指定线程（或全部线程）挂起的审批，避免取消回合/关闭时干卡到超时。"""
+        with self._acp_lock:
+            targets = [
+                (decided, decision)
+                for tid, decided, decision in self._approvals.values()
+                if thread_id is None or tid == thread_id
+            ]
+        for decided, decision in targets:
+            decision["option_id"] = None
+            decided.set()
+
+    def _thread_init_lock(self, thread_id: str) -> threading.Lock:
+        with self._acp_lock:
+            lock = self._thread_init_locks.get(thread_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._thread_init_locks[thread_id] = lock
+            return lock
+
+    def _consume_history_recovery(self, thread_id: str) -> bool:
+        with self._acp_lock:
+            if thread_id in self._needs_history_recovery:
+                self._needs_history_recovery.discard(thread_id)
+                return True
+            return False
+
+    def _has_prior_conversation(self, thread_id: str, *, exclude_last: bool = False) -> bool:
+        """判断线程在当前消息之前是否已有真实历史对话（非纯初始种子消息）。"""
+        messages = self.store.thread_messages(thread_id)
+        if exclude_last and messages:
+            messages = messages[:-1]
+        for msg in messages:
+            if msg.role == "assistant" and (msg.text or "").strip():
+                return True
+            if msg.role == "user" and (msg.text or "").strip():
+                atts = msg.attachments or []
+                is_pure_seed = bool(atts) and all(a.get("name") in SYSTEM_SEED_NAMES for a in atts)
+                if not is_pure_seed:
+                    return True
+        return False
 
     def _max_prompt_chars(self, source: str) -> int:
         adapter = next((item for item in self.adapters if item.source == source), None)
@@ -969,57 +1056,67 @@ class ChatManager:
         return client if client.alive else None
 
     def _ensure_acp_client(self, thread: ChatThread, acp_command: tuple[str, ...]) -> AcpClient:
-        """复用或新建线程的 ACP 会话；优先：新线程复用预建会话（工作目录一致时）
-        → 恢复历史会话 → 新建。"""
+        """复用或新建线程的 ACP 会话；按 thread_id 加细粒度初始化锁，避免并发双起进程。
+
+        优先：新线程复用预建会话（工作目录一致时）→ 恢复历史会话 → 新建。
+        """
         existing = self._acp_client(thread.id)
         if existing is not None:
             return existing
-        # 仅当线程尚无 acp_session_id（全新线程）时才复用起始页预建的空白会话，
-        # 避免空白预建会话劫持已有旧线程、跳过 load_session 造成失忆。
-        if not thread.acp_session_id:
-            with self._acp_lock:
-                pending = self._pending_sessions.pop(thread.source, None)
-            if pending is not None and pending[0].alive and pending[0].session_id:
-                client = pending[0]
-                if Path(client.cwd).resolve() == Path(thread.workdir).resolve():
-                    self._bind_client(thread, client)
-                    return client
-                client.close()  # 工作目录不同：预建会话作废，按线程目录重建
-        resolved_command = list(acp_command)
-        if not shutil.which(resolved_command[0]):
-            backend = CHAT_BACKENDS.get(thread.source)
-            resolved = backend.resolve_executable() if backend else None
-            if resolved:
-                resolved_command[0] = resolved
-        # 握手与 session/load 期间不挂真实 on_update/on_permission 回调：
-        # 按 ACP 规范，session/load 返回前会全量回放历史 session/update 通知，
-        # 若此时已挂真实回调会把旧会话历史污染进新一轮回复与 blocks_json。
-        # 等 load_session()/new_session() 完成后再由 _bind_client() 挂上真实回调。
-        client = AcpClient(
-            command=resolved_command,
-            env=self._acp_env(CHAT_BACKENDS.get(thread.source)),
-            cwd=thread.workdir,
-            on_update=lambda _update: None,
-            on_permission=lambda _params: {"outcome": {"outcome": "cancelled"}},
-            on_closed=lambda thread_id=thread.id: self._drop_acp_client(thread_id),
-        )
-        client.start()
-        resumed = False
-        had_prev_session = bool(thread.acp_session_id)
-        if thread.acp_session_id:
-            try:
-                client.load_session(thread.acp_session_id, thread.workdir)
-                resumed = True
-            except AcpError:
-                resumed = False  # 会话失效则新开
-        if not resumed:
-            client.new_session(thread.workdir)
-            if had_prev_session:
-                # 即使本次 _ensure_acp_client 由 thread_config() 提前触发，
-                # 也能在后续第一轮 _AcpTurn 时感知到“刚从失联旧会话回退到新会话”。
-                client.resumed_fallback = True
-        self._bind_client(thread, client)
-        return client
+        with self._thread_init_lock(thread.id):
+            existing = self._acp_client(thread.id)
+            if existing is not None:
+                return existing
+            # 重新读一次最新线程元数据（可能被并发完成的初始化更新了 acp_session_id）
+            latest = self.store.get_thread(thread.id)
+            if latest is not None:
+                thread = latest
+            # 仅当线程尚无 acp_session_id（全新线程）时才复用起始页预建的空白会话，
+            # 避免空白预建会话劫持已有旧线程、跳过 load_session 造成失忆。
+            if not thread.acp_session_id:
+                with self._acp_lock:
+                    pending = self._pending_sessions.pop(thread.source, None)
+                if pending is not None and pending[0].alive and pending[0].session_id:
+                    client = pending[0]
+                    if Path(client.cwd).resolve() == Path(thread.workdir).resolve():
+                        self._bind_client(thread, client)
+                        return client
+                    client.close()  # 工作目录不同：预建会话作废，按线程目录重建
+            resolved_command = list(acp_command)
+            if not shutil.which(resolved_command[0]):
+                backend = CHAT_BACKENDS.get(thread.source)
+                resolved = backend.resolve_executable() if backend else None
+                if resolved:
+                    resolved_command[0] = resolved
+            # 握手与 session/load 期间不挂真实 on_update/on_permission 回调：
+            # 按 ACP 规范，session/load 返回前会全量回放历史 session/update 通知，
+            # 若此时已挂真实回调会把旧会话历史污染进新一轮回复与 blocks_json。
+            # 等 load_session()/new_session() 完成后再由 _bind_client() 挂上真实回调。
+            client = AcpClient(
+                command=resolved_command,
+                env=self._acp_env(CHAT_BACKENDS.get(thread.source)),
+                cwd=thread.workdir,
+                on_update=lambda _update: None,
+                on_permission=lambda _params: {"outcome": {"outcome": "cancelled"}},
+                on_closed=lambda thread_id=thread.id: self._drop_acp_client(thread_id),
+            )
+            client.start()
+            resumed = False
+            had_prev_session = bool(thread.acp_session_id)
+            if thread.acp_session_id:
+                try:
+                    client.load_session(thread.acp_session_id, thread.workdir)
+                    resumed = True
+                except AcpError:
+                    resumed = False  # 会话失效则新开
+            if not resumed:
+                client.new_session(thread.workdir)
+                if had_prev_session:
+                    # 即使本次 _ensure_acp_client 由 thread_config() 提前触发，
+                    # 也能在后续第一轮 _AcpTurn 时感知到“刚从失联旧会话回退到新会话”。
+                    client.resumed_fallback = True
+            self._bind_client(thread, client)
+            return client
 
     def _bind_client(self, thread: ChatThread, client: AcpClient) -> None:
         """把会话绑定到线程：重写回调路由 + 持久化 session 引用。"""
@@ -1110,6 +1207,7 @@ class ChatManager:
             self._reap_idle_clients()
 
     def close_all(self) -> None:
+        self._cancel_thread_approvals(None)
         with self._acp_lock:
             clients = [client for client, _last in self._acp_clients.values()]
             clients.extend(client for client, _last in self._pending_sessions.values())
@@ -1174,7 +1272,7 @@ class ChatManager:
             options_json=json.dumps(options, ensure_ascii=False),
         )
         with self._acp_lock:
-            self._approvals[approval_id] = (decided, decision)
+            self._approvals[approval_id] = (thread_id, decided, decision)
         try:
             if not decided.wait(APPROVAL_TIMEOUT_SECONDS):
                 option_id = None  # 超时按取消处理
@@ -1215,6 +1313,7 @@ class _AcpTurn(_TurnBase, threading.Thread):
 
     def request_cancel(self) -> None:
         self._cancel.set()
+        self.manager._cancel_thread_approvals(self.thread.id)
         client = self.manager._acp_client(self.thread.id)
         if client is not None:
             client.cancel()
@@ -1262,9 +1361,19 @@ class _AcpTurn(_TurnBase, threading.Thread):
             )
             return _content_blocks(recovered_prompt, atts)
 
+        already_has_history_seed = any(
+            item.get("name") == "thread-history.md" for item in self.attachments
+        )
+        rollback_recovery = self.manager._consume_history_recovery(self.thread.id)
         need_recovery = bool(
             client.resumed_fallback
+            or rollback_recovery
             or (resumed_ref and client.session_id and client.session_id != resumed_ref)
+            or (
+                not resumed_ref
+                and not already_has_history_seed
+                and self.manager._has_prior_conversation(self.thread.id, exclude_last=True)
+            )
         )
         if client.resumed_fallback:
             client.resumed_fallback = False
@@ -1375,11 +1484,32 @@ class _ChatTask(_TurnBase, threading.Thread):
 
     def _run_process(self) -> None:
         prompt = self.prompt
-        if self.attachments:
+        attachments = list(self.attachments)
+        already_has_history_seed = any(
+            item.get("name") == "thread-history.md" for item in attachments
+        )
+        rollback_recovery = self.manager._consume_history_recovery(self.thread.id)
+        if not self.thread.session_ref and (
+            rollback_recovery
+            or (
+                not already_has_history_seed
+                and self.manager._has_prior_conversation(self.thread.id, exclude_last=True)
+            )
+        ):
+            hist_att = self.manager._materialize_thread_history(self.thread.id, exclude_last=True)
+            if hist_att is not None:
+                if not any(item.get("path") == hist_att["path"] for item in attachments):
+                    attachments.append(hist_att)
+                prompt = (
+                    "（系统提示：会话上下文已按当前残留记录重建。请先阅读附件 thread-history.md "
+                    "了解此前对话，再回答下面这条消息。）\n\n"
+                    f"{prompt}"
+                )
+        if attachments:
             # one-shot 通道没有 resource_link：把附件路径写进提示词，
             # 由 agent 的读取工具自行打开（零拷贝）。
-            lines = "\n".join(f"- {att['path']}" for att in self.attachments)
-            prompt = f"{self.prompt}\n\n[附件文件]\n{lines}"
+            lines = "\n".join(f"- {att['path']}" for att in attachments)
+            prompt = f"{prompt}\n\n[附件文件]\n{lines}"
         argv = self.backend.build_argv(self.thread.session_ref)
         if self.backend.prompt_via == "argv":
             argv.append(prompt)

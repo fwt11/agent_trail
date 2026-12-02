@@ -1213,6 +1213,9 @@ async function selectThread(threadId) {
       container.append(element("div", "chat-view-divider", t("overlay.divider")));
       prevSpeaker = null; // 分隔线重新开头像
     }
+    if (item.role === "system" && String(item.text || "").startsWith("[compaction-point]")) {
+      continue; // 内部长会话治理标记，不在对话流里刷屏展示
+    }
     const showMeta = !(item.role === "assistant" && prevSpeaker === thread.source);
     let node;
     if (item.role === "assistant") {
@@ -1347,7 +1350,9 @@ async function regenerateFrom(thread, userMsg) {
     showToast(error.payload?.message ? tb(error.payload.message) : t("chat.msg_delete_failed"));
     return;
   }
-  chatState.streams[thread.id] = { taskId: null, abort: null, text: "", thinking: "", blocks: [] };
+  // 先按数据库最新残留重绘一次消息流，清掉刚删除的旧提问与旧回复气泡，避免页面上出现重复提问
+  await selectThread(thread.id);
+  chatState.streams[thread.id] = { taskId: null, abort: null, cancelTimer: null, text: "", thinking: "", blocks: [] };
   syncComposerState();
   chatState.thoughtNode = null;
   chatState.stepsNode = null;
@@ -2016,43 +2021,104 @@ function formatProcessSummary(items, running) {
   return t(running ? "chat.thought_running" : "chat.thought_done");
 }
 
-function renderBlocksInto(blocksHost, blocks, { streaming = false, preserveOpen = null } = {}) {
+function patchProcessBody(body, items) {
+  // 按位置增量更新过程块内部条目（思考文本 / 工具状态行），避免整块重建导致选中失焦
+  while (body.children.length > items.length) {
+    body.lastElementChild.remove();
+  }
+  items.forEach((item, idx) => {
+    const existing = body.children[idx];
+    if (item.type === "thought") {
+      if (existing && existing.classList.contains("chat-thought-body")) {
+        if (existing.textContent !== item.text) existing.textContent = item.text;
+      } else {
+        const node = element("div", "chat-thought-body", item.text);
+        if (existing) body.replaceChild(node, existing);
+        else body.append(node);
+      }
+    } else if (item.type === "tool") {
+      const iconText = STEP_STATUS_ICONS[item.status] || "·";
+      const iconClass = `chat-step-icon status-${item.status || "pending"}`;
+      const titleText = item.title || item.kind || t("chat.step_tool");
+      if (existing && existing.classList.contains("chat-step")) {
+        if (item.toolCallId) existing.dataset.callId = String(item.toolCallId);
+        const iconEl = existing.children[0];
+        const titleEl = existing.children[1];
+        if (iconEl) {
+          if (iconEl.className !== iconClass) iconEl.className = iconClass;
+          if (iconEl.textContent !== iconText) iconEl.textContent = iconText;
+        }
+        if (titleEl && titleEl.textContent !== titleText) titleEl.textContent = titleText;
+      } else {
+        const row = element("div", "chat-step");
+        if (item.toolCallId) row.dataset.callId = String(item.toolCallId);
+        row.append(
+          element("span", iconClass, iconText),
+          element("span", "chat-step-title", titleText),
+        );
+        if (existing) body.replaceChild(row, existing);
+        else body.append(row);
+      }
+    }
+  });
+}
+
+function buildGroupNode(group, index, running) {
+  if (group.kind === "process") {
+    const details = document.createElement("details");
+    details.className = "chat-process";
+    details.dataset.groupKind = "process";
+    details.dataset.groupIdx = String(index);
+    details.dataset.running = running ? "1" : "0";
+    details.open = running;
+    details.append(element("summary", "", formatProcessSummary(group.items, running)));
+    const body = element("div", "chat-process-body");
+    patchProcessBody(body, group.items);
+    details.append(body);
+    return details;
+  }
+  const md = element("div", `md-body${running ? " is-streaming-tail" : ""}`);
+  md.dataset.groupKind = "text";
+  md.dataset.groupIdx = String(index);
+  md.dataset.raw = group.text;
+  md.innerHTML = markdownToHtml(group.text);
+  return md;
+}
+
+function renderBlocksInto(blocksHost, blocks, { streaming = false } = {}) {
   const groups = groupChronologicalBlocks(blocks);
-  blocksHost.replaceChildren();
+  while (blocksHost.children.length > groups.length) {
+    blocksHost.lastElementChild.remove();
+  }
   groups.forEach((group, index) => {
     const isLast = index === groups.length - 1;
-    if (group.kind === "process") {
-      const running = streaming && isLast;
-      const details = document.createElement("details");
-      details.className = "chat-process";
-      details.dataset.groupIdx = String(index);
-      if (preserveOpen && preserveOpen.has(index)) {
-        details.open = preserveOpen.get(index);
-      } else {
-        details.open = running;
-      }
-      details.append(element("summary", "", formatProcessSummary(group.items, running)));
-      const body = element("div", "chat-process-body");
-      for (const item of group.items) {
-        if (item.type === "thought") {
-          body.append(element("div", "chat-thought-body", item.text));
-        } else if (item.type === "tool") {
-          const row = element("div", "chat-step");
-          if (item.toolCallId) row.dataset.callId = String(item.toolCallId);
-          const icon = STEP_STATUS_ICONS[item.status] || "·";
-          row.append(
-            element("span", `chat-step-icon status-${item.status || "pending"}`, icon),
-            element("span", "chat-step-title", item.title || item.kind || t("chat.step_tool")),
-          );
-          body.append(row);
+    const running = streaming && isLast;
+    const existing = blocksHost.children[index];
+    if (existing && existing.dataset.groupKind === group.kind) {
+      existing.dataset.groupIdx = String(index);
+      if (group.kind === "process") {
+        const wasRunning = existing.dataset.running === "1";
+        existing.dataset.running = running ? "1" : "0";
+        if (wasRunning && !running) {
+          existing.open = false; // 刚从活跃尾块落定：自动折叠一次，此后保留用户手工展开状态
+        }
+        const summary = existing.querySelector("summary");
+        const nextSummary = formatProcessSummary(group.items, running);
+        if (summary && summary.textContent !== nextSummary) summary.textContent = nextSummary;
+        const body = existing.querySelector(".chat-process-body");
+        if (body) patchProcessBody(body, group.items);
+      } else if (group.kind === "text") {
+        existing.classList.toggle("is-streaming-tail", running);
+        // 仅当该正文块文本发生变化时重算 Markdown，前序已落定段落 DOM 引用保持不变（可选中复制）
+        if (existing.dataset.raw !== group.text) {
+          existing.dataset.raw = group.text;
+          existing.innerHTML = markdownToHtml(group.text);
         }
       }
-      details.append(body);
-      blocksHost.append(details);
-    } else if (group.kind === "text") {
-      const md = element("div", `md-body${streaming && isLast ? " is-streaming-tail" : ""}`);
-      md.innerHTML = markdownToHtml(group.text);
-      blocksHost.append(md);
+    } else {
+      const node = buildGroupNode(group, index, running);
+      if (existing) blocksHost.replaceChild(node, existing);
+      else blocksHost.append(node);
     }
   });
 }
@@ -2108,15 +2174,7 @@ function handleChatEvent(threadId, event) {
       container.append(bubble);
     } else {
       const blocksHost = bubble.querySelector(".chat-msg-blocks");
-      // 保留用户手工展开/收起过的历史过程块状态；仅当前活跃尾块随流自动展开/收拢
-      const preserveOpen = new Map();
-      const prevGroups = blocksHost.querySelectorAll("details.chat-process");
-      const lastPrevIdx = prevGroups.length ? Number(prevGroups[prevGroups.length - 1].dataset.groupIdx) : -1;
-      for (const det of prevGroups) {
-        const idx = Number(det.dataset.groupIdx);
-        if (idx !== lastPrevIdx) preserveOpen.set(idx, det.open);
-      }
-      renderBlocksInto(blocksHost, stream.blocks, { streaming: true, preserveOpen });
+      renderBlocksInto(blocksHost, stream.blocks, { streaming: true });
     }
     container.scrollTop = container.scrollHeight;
     return;
@@ -2168,7 +2226,7 @@ async function sendPrompt() {
     if (!thread) return;
   }
   const threadId = chatState.activeThreadId;
-  chatState.streams[threadId] = { taskId: null, abort: null, text: "", thinking: "", blocks: [] };
+  chatState.streams[threadId] = { taskId: null, abort: null, cancelTimer: null, text: "", thinking: "", blocks: [] };
   syncComposerState();
   chatState.thoughtNode = null;
   chatState.stepsNode = null;
@@ -2232,6 +2290,9 @@ async function consumeTaskStream(threadId) {
       headers: { "X-Session-Trail-Key": apiKey },
       signal: abort.signal,
     });
+    if (!response.ok || !response.body) {
+      throw new Error(`HTTP ${response.status}`);
+    }
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -2254,6 +2315,10 @@ async function consumeTaskStream(threadId) {
       document.getElementById("chat-messages").append(element("div", "chat-error", t("chat.stream_failed")));
     }
   } finally {
+    if (stream.cancelTimer) {
+      clearTimeout(stream.cancelTimer);
+      stream.cancelTimer = null;
+    }
     delete chatState.streams[threadId];
     syncComposerState();
     stopApprovalPolling(threadId);
@@ -2269,15 +2334,23 @@ async function consumeTaskStream(threadId) {
 }
 
 async function stopChat() {
-  const stream = chatState.streams[chatState.activeThreadId];
+  const tid = chatState.activeThreadId;
+  const stream = chatState.streams[tid];
   if (!stream) return;
   try {
     await api("/api/chat/cancel", { method: "POST", body: JSON.stringify({ task_id: stream.taskId }) });
     showToast(t("chat.stop_sent"));
+    // 不立刻 abort() 抢跑：等后端落盘半截回复并自然推送 done 关闭流，
+    // 仅在 4 秒后流仍未关闭时强制 abort 兜底，避免把刚看到的内容刷没。
+    if (!stream.cancelTimer) {
+      stream.cancelTimer = setTimeout(() => {
+        if (chatState.streams[tid] === stream && stream.abort) stream.abort.abort();
+      }, 4000);
+    }
   } catch (error) {
     showToast(t("chat.stop_failed"));
+    if (stream.abort) stream.abort.abort();
   }
-  if (stream.abort) stream.abort.abort();
 }
 
 // ---- 工具审批（ACP request_permission）----

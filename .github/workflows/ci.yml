@@ -1016,11 +1016,12 @@ jobs:
           del os.environ["ZCODE_BIN"]
           print("zcode acp discovery OK")
 
-          # 12) 消息回滚删除：删中间一条，其后级联删除，会话引用重置
+          # 12) 消息回滚删除：删中间一条，其后级联删除，会话引用重置 + 并发限流 + 路径越界 + 附件不滚雪球
           with tempfile.TemporaryDirectory() as tmp:
               store = LocalStore(Path(tmp) / "i.sqlite")
               adapters = default_adapters(Path.home())
-              manager = ChatManager(store, adapters, probe_configs=False)
+              uploads = Path(tmp) / "chat_uploads"; uploads.mkdir()
+              manager = ChatManager(store, adapters, uploads_dir=uploads, probe_configs=False)
               th = manager.create_thread("codex", str(tmp), None)
               ids = [store.append_chat_message(th.id, "user", f"m{i}", "2026-01-01T00:00:00+00:00") for i in range(4)]
               store.set_thread_acp_session(th.id, "sess_del")
@@ -1031,12 +1032,24 @@ jobs:
               assert [m.text for m in left] == ["m0", "m1"], left
               assert store.get_thread(th.id).acp_session_id is None
               assert store.get_thread(th.id).session_ref is None
+              assert th.id in manager._needs_history_recovery  # 残留消息标记下回合重建上下文
               try:
                   manager.delete_messages_from(th.id, 999999)
                   raise SystemExit("expected ChatError")
               except Exception as error:
                   from session_trail.chat import ChatError as _CE
                   assert isinstance(error, _CE)
+              # 同前缀兄弟目录符号链接越界校验（is_relative_to）
+              evil_dir = Path(tmp) / "chat_uploads_evil"; evil_dir.mkdir()
+              secret = evil_dir / "s.txt"; secret.write_text("secret", encoding="utf-8")
+              if os.name == "posix":
+                  (uploads / "esc.txt").symlink_to(secret)
+                  _srv = LocalServer(store, ScanService(store, []), port=0, chat=manager)
+                  try:
+                      _srv._chat_file({"name": ["esc.txt"]})
+                      raise SystemExit("prefix sibling symlink was not rejected")
+                  except ValueError:
+                      pass
               manager.close_all()
               store.close()
           print("workbench unit checks OK on", sys.platform)

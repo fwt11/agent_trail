@@ -355,16 +355,16 @@ class AcpClient:
                 pending.event.set()
             return
         if method == "session/request_permission":
-            try:
-                outcome = self.on_permission(message.get("params") or {})
-                self._send({"jsonrpc": "2.0", "id": request_id, "result": outcome})
-            except Exception:
-                # 审批回调异常时必须回应，否则 agent 永久等待。
-                self._send({
-                    "jsonrpc": "2.0",
-                    "id": request_id,
-                    "result": {"outcome": {"outcome": "cancelled"}},
-                })
+            # 审批需阻塞等待用户点击（最多 300s），必须派发到独立线程执行，
+            # 绝不能阻塞 _read_loop，否则审批期间 ping、session/update 和
+            # session/cancel 的响应全部卡死。
+            params = message.get("params") or {}
+            threading.Thread(
+                target=self._handle_permission_request,
+                args=(request_id, params),
+                daemon=True,
+                name="acp-perm",
+            ).start()
             return
         if method == "ping":
             self._send({"jsonrpc": "2.0", "id": request_id, "result": {}})
@@ -383,3 +383,13 @@ class AcpClient:
                 self.on_update(update)
             except Exception:
                 pass  # 单条更新回调异常不中断读取线程
+
+    def _handle_permission_request(self, request_id: Any, params: dict) -> None:
+        try:
+            outcome = self.on_permission(params)
+        except Exception:
+            outcome = {"outcome": {"outcome": "cancelled"}}
+        try:
+            self._send({"jsonrpc": "2.0", "id": request_id, "result": outcome})
+        except (AcpError, OSError):
+            pass  # 客户端已关闭，无需回写

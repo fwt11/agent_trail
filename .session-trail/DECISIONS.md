@@ -65,3 +65,17 @@
   `new_session` 时置 `client.resumed_fallback = True` 一次性标记，解决 `thread_config()` 提前
   落盘新 ID 导致漏注 `thread-history.md`；重试前清空半截缓冲、审批 `finally` 补 `_touch_acp`；
   前端 `app.js` `done` 事件补 `if (displayed)` 守卫防止后台线程覆写当前查看线程的直播气泡。
+- 2026-12-03 P0/P1/P2 深度审核 7 项加固：
+  1. `delete_messages_from` 不额外追加伪消息，而是记 `_needs_history_recovery` 并在新会话首轮
+     结合 `_has_prior_conversation` 自动物化注入 `thread-history.md`（重启亦生效），前端
+     `regenerateFrom` 删后先 `selectThread` 清除旧气泡；
+  2. 拆分 `SYSTEM_SEED_NAMES` 与用户附件：`chat_messages` 只存用户本轮附件，彻底消除附件滚雪球
+     与满 8 个锁死线程，系统种子仅在无活跃会话引用（首轮）随 prompt 注入；
+  3. `_ensure_acp_client` 按 `thread_id` 加细粒度初始化锁防并发双起进程；`acp.py` 将
+     `session/request_permission` 派发到后台线程避免阻塞 `_read_loop`，取消回合时通过
+     `_cancel_thread_approvals` 立即唤醒挂起审批；
+  4. `start_turn` 原子占位补齐同线程防重入、`MAX_CONCURRENT_TASKS=4` 并发限流与 `_prune_locked()`；
+  5. `[compaction-point]` 改为自上次 marker 起每满 200 条非系统消息落一次，前端渲染跳过内部 marker；
+  6. `/api/chat/file` 改用 `Path.is_relative_to()` 封堵同前缀兄弟目录与符号链接绕过；
+  7. 前端 `consumeTaskStream` 校验 `response.ok`、`stopChat` 等待自然收束（4s 兜底 abort）、
+     流式改尾块增量更新保留前序 DOM 节点与文本选中。
