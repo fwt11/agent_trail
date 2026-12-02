@@ -537,6 +537,82 @@ jobs:
               assert _upd.read_cache(Path(tmp))["error"] == "HTTPError"  # 网络失败可诊断
           _plan = _upd.upgrade_plan()
           assert _plan is None or (_plan["kind"] in ("pip", "pipx") and _plan["cmd"])
+          from unittest import mock
+          # 9a) PEP 668 检测：stdlib/EXTERNALLY-MANAGED 对系统 Python 生效，但 venv 不受基环境标记阻拦
+          with tempfile.TemporaryDirectory() as tmp:
+              fake_stdlib = Path(tmp) / "lib" / "python3.12"
+              fake_stdlib.mkdir(parents=True)
+              (fake_stdlib / "EXTERNALLY-MANAGED").write_text("", encoding="utf-8")
+              with mock.patch.object(_upd.sysconfig, "get_path", return_value=str(fake_stdlib)), \
+                   mock.patch.object(_upd.sys, "prefix", str(Path(tmp))), \
+                   mock.patch.object(_upd.sys, "base_prefix", str(Path(tmp))):
+                  assert _upd._externally_managed() is True
+              with mock.patch.object(_upd.sysconfig, "get_path", return_value=str(fake_stdlib)), \
+                   mock.patch.object(_upd.sys, "prefix", str(Path(tmp) / "venv")), \
+                   mock.patch.object(_upd.sys, "base_prefix", str(Path(tmp))):
+                  assert _upd._externally_managed() is False
+          # 9b) 托盘重执行到系统 Python 时：透传原 venv 解释器可精准升级原 venv；无原环境绝不落回 /usr/bin/python
+          with tempfile.TemporaryDirectory() as tmp:
+              venv_dir = Path(tmp) / "myvenv"
+              venv_bin = venv_dir / "bin"
+              venv_bin.mkdir(parents=True)
+              (venv_dir / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+              venv_py = venv_bin / "python3"
+              venv_pip = venv_bin / "pip"
+              venv_py.write_text("", encoding="utf-8")
+              venv_pip.write_text("", encoding="utf-8")
+              # 模拟带 EXTERNALLY-MANAGED 的假系统前缀，确认不会被选中
+              sys_prefix = Path(tmp) / "fake_usr"
+              (sys_prefix / "bin").mkdir(parents=True)
+              (sys_prefix / "lib" / "python3.12").mkdir(parents=True)
+              (sys_prefix / "lib" / "python3.12" / "EXTERNALLY-MANAGED").write_text("", encoding="utf-8")
+              sys_py = sys_prefix / "bin" / "python3"
+              sys_pip = sys_prefix / "bin" / "pip"
+              sys_trail = sys_prefix / "bin" / "session-trail"
+              sys_py.write_text("", encoding="utf-8")
+              sys_pip.write_text("", encoding="utf-8")
+              sys_trail.write_text(f"#!{sys_py}\n", encoding="utf-8")
+              assert _upd._bin_dir_is_safe_target(sys_prefix / "bin") is False
+              assert _upd._pip_cmd_for_launcher(sys_trail) is None
+              # 重执行 + 透传原 venv Python：即使 PATH 无 session-trail 且当前系统 Python 缺 pip，也升级原 venv
+              with mock.patch.dict(os.environ, {
+                       "SESSION_TRAIL_TRAY_REEXEC": "1",
+                       "SESSION_TRAIL_ORIGIN_PYTHON": str(venv_py),
+                   }, clear=False), \
+                   mock.patch.object(_upd.shutil, "which", return_value=None), \
+                   mock.patch.object(_upd, "_site_packages_env_bin", return_value=None), \
+                   mock.patch.object(_upd.importlib.util, "find_spec", return_value=None):
+                  _reexec_plan = _upd.upgrade_plan()
+                  assert _reexec_plan == {
+                      "kind": "pip",
+                      "cmd": [str(venv_py), "-m", "pip", "install", "--upgrade", "session-trail"],
+                  }, _reexec_plan
+              # 重执行且无原环境：即便当前系统 Python 有 pip，也不得回退到 sys.executable，且提示不带系统 python
+              with mock.patch.dict(os.environ, {"SESSION_TRAIL_TRAY_REEXEC": "1"}, clear=False), \
+                   mock.patch.object(_upd.shutil, "which", return_value=None), \
+                   mock.patch.object(_upd, "_site_packages_env_bin", return_value=None), \
+                   mock.patch.object(_upd.sys, "executable", "/usr/bin/python3"), \
+                   mock.patch.object(_upd.importlib.util, "find_spec", return_value=object()):
+                  os.environ.pop("SESSION_TRAIL_ORIGIN_PYTHON", None)
+                  os.environ.pop("SESSION_TRAIL_ORIGIN_BIN", None)
+                  assert _upd.upgrade_plan() is None
+                  assert "/usr/bin/python3" not in _upd.manual_hint()
+              # 启动器所属环境有 pip 即可升级；托盘的系统 Python 无需自己安装 pip
+              fake_bin = Path(tmp) / "plain_bin"
+              fake_bin.mkdir()
+              trail = fake_bin / "session-trail"
+              sibling_pip = fake_bin / "pip"
+              trail.write_text("", encoding="utf-8")
+              sibling_pip.write_text("", encoding="utf-8")
+              with mock.patch.dict(os.environ, {}, clear=False), \
+                   mock.patch.object(_upd.shutil, "which", return_value=str(trail)), \
+                   mock.patch.object(_upd, "_site_packages_env_bin", return_value=None), \
+                   mock.patch.object(_upd.importlib.util, "find_spec", return_value=None):
+                  os.environ.pop("SESSION_TRAIL_ORIGIN_PYTHON", None)
+                  os.environ.pop("SESSION_TRAIL_ORIGIN_BIN", None)
+                  assert _upd._installing_pip_command() == [
+                      str(sibling_pip), "install", "--upgrade", "session-trail",
+                  ]
 
           # 10) 桌面启动 PATH 补全
           from session_trail.pathenv import augment_process_path

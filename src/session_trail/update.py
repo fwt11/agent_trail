@@ -7,14 +7,17 @@
 - 升级必须由用户显式触发（托盘菜单 / `session-trail update`），不做静默
   自动更新——适配器在追赶各 agent 的数据格式，静默升级可能在用户不知情
   时改变行为
-- 升级在当前解释器环境执行（venv/pipx 自感知）；PEP 668 外部管控环境
-  （Debian 系统 Python）诚实降级为提示手动命令
+- 升级只面向本包实际所在的非系统环境（pipx / venv / 可写用户环境）；
+  托盘借系统 Python 跑 GTK 时透传原解释器身份，绝不向系统受管环境
+  （PEP 668）或不可写系统目录执行/提示 pip install
 """
 
 from __future__ import annotations
 
 import importlib.metadata
+import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -31,8 +34,6 @@ UPGRADE_TIMEOUT = 900.0
 
 
 def no_update_check() -> bool:
-    import os
-
     return os.environ.get("SESSION_TRAIL_NO_UPDATE_CHECK", "").strip().lower() in {"1", "true", "yes", "on"}
 
 
@@ -120,37 +121,200 @@ def latest_version(data_dir: Path, *, force: bool = False) -> str | None:
         return cached.get("latest") if cached else None
 
 
+def _in_venv() -> bool:
+    return sys.prefix != sys.base_prefix or hasattr(sys, "real_prefix")
+
+
+def _is_writable_dir(path: Path) -> bool:
+    probe = path
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    return probe.is_dir() and os.access(probe, os.W_OK)
+
+
+def _path_in_pipx(raw: str | None) -> bool:
+    if not raw:
+        return False
+    path = Path(raw)
+    if "pipx" in path.parts:
+        return True
+    try:
+        return "pipx" in path.resolve().parts
+    except OSError:
+        return False
+
+
 def _is_pipx() -> bool:
-    return "pipx" in Path(sys.prefix).parts or "pipx" in Path(sys.executable).parts
+    candidates = (
+        sys.prefix,
+        sys.executable,
+        os.environ.get("SESSION_TRAIL_ORIGIN_PYTHON"),
+        os.environ.get("SESSION_TRAIL_ORIGIN_BIN"),
+        __file__,
+        shutil.which("session-trail"),
+    )
+    return any(_path_in_pipx(item) for item in candidates)
 
 
 def _externally_managed() -> bool:
-    """PEP 668：Debian 系统受管环境直接 pip install 会被拒绝。"""
+    """PEP 668：系统受管环境直接 pip install 会被拒绝。
+
+    PEP 668 标记位于 stdlib/EXTERNALLY-MANAGED（如 /usr/lib/python3.12/EXTERNALLY-MANAGED）；
+    由系统 Python 派生的 venv 共享同一 stdlib 路径，但自身不属于受管环境。
+    """
+    if _in_venv():
+        return False
     stdlib = Path(sysconfig.get_path("stdlib"))
-    return (stdlib.parent / "EXTERNALLY-MANAGED").is_file()
+    return (stdlib / "EXTERNALLY-MANAGED").is_file() or (stdlib.parent / "EXTERNALLY-MANAGED").is_file()
+
+
+def _current_env_writable() -> bool:
+    """当前解释器环境是否可安全执行 pip install（非系统受管、site-packages 可写）。"""
+    if _externally_managed():
+        return False
+    purelib = sysconfig.get_path("purelib")
+    return bool(purelib) and _is_writable_dir(Path(purelib))
+
+
+def _bin_dir_is_safe_target(bin_dir: Path) -> bool:
+    """判断某个 bin/Scripts 目录所属环境是否可写且非 PEP 668 系统受管环境。"""
+    if not _is_writable_dir(bin_dir):
+        return False
+    prefix = bin_dir.parent if bin_dir.name.lower() in ("bin", "scripts") else bin_dir
+    if (prefix / "pyvenv.cfg").is_file():
+        return True
+    lib_dir = prefix / "lib"
+    if (lib_dir / "EXTERNALLY-MANAGED").is_file():
+        return False
+    if lib_dir.is_dir():
+        try:
+            if any(child.is_file() for child in lib_dir.glob("python*/EXTERNALLY-MANAGED")):
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _pip_in_bin_dir(bin_dir: Path) -> Path | None:
+    names = ("pip.exe", "pip3.exe", "pip", "pip3") if os.name == "nt" else ("pip", "pip3")
+    for name in names:
+        candidate = bin_dir / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _shebang_interpreter(script: Path) -> Path | None:
+    try:
+        first = script.open("rb").readline(512).decode("utf-8", errors="replace").strip()
+    except OSError:
+        return None
+    if not first.startswith("#!"):
+        return None
+    parts = first[2:].strip().split()
+    if not parts:
+        return None
+    if Path(parts[0]).name == "env" and len(parts) >= 2:
+        resolved = shutil.which(parts[1])
+        return Path(resolved) if resolved else None
+    return Path(parts[0])
+
+
+def _pip_cmd_for_python(python_path: Path) -> list[str] | None:
+    if not python_path.is_file():
+        return None
+    if not _bin_dir_is_safe_target(python_path.parent):
+        return None
+    if _pip_in_bin_dir(python_path.parent) is None:
+        return None
+    return [str(python_path), "-m", "pip", "install", "--upgrade", PACKAGE]
+
+
+def _pip_cmd_for_bin_dir(bin_dir: Path) -> list[str] | None:
+    if not _bin_dir_is_safe_target(bin_dir):
+        return None
+    sibling_pip = _pip_in_bin_dir(bin_dir)
+    if sibling_pip is None:
+        return None
+    py_names = ("python.exe", "python3.exe") if os.name == "nt" else ("python3", "python")
+    for name in py_names:
+        py = bin_dir / name
+        if py.is_file():
+            return [str(py), "-m", "pip", "install", "--upgrade", PACKAGE]
+    return [str(sibling_pip), "install", "--upgrade", PACKAGE]
+
+
+def _pip_cmd_for_launcher(trail_path: Path) -> list[str] | None:
+    if not trail_path.is_file():
+        return None
+    shebang_py = _shebang_interpreter(trail_path)
+    if shebang_py is not None:
+        return _pip_cmd_for_python(shebang_py)
+    return _pip_cmd_for_bin_dir(trail_path.parent)
+
+
+def _site_packages_env_bin() -> Path | None:
+    """若本包安装在某虚拟/用户环境的 site-packages 下，返回其 bin/Scripts 目录。"""
+    for parent in Path(__file__).resolve().parents:
+        if parent.name != "site-packages":
+            continue
+        if parent.parent.name.lower() == "lib":
+            prefix = parent.parent.parent
+        elif parent.parent.name.startswith("python") and parent.parent.parent.name.lower() in ("lib", "lib64"):
+            prefix = parent.parent.parent.parent
+        else:
+            continue
+        for subdir in ("Scripts", "bin") if os.name == "nt" else ("bin",):
+            candidate = prefix / subdir
+            if candidate.is_dir():
+                return candidate
+    return None
 
 
 def _installing_pip_command() -> list[str] | None:
-    """找一条能升级**本包**的 pip 命令。
+    """找一条能升级**本包所在环境**的 pip 命令；绝不回退到系统/受管 Python。
 
-    sys.executable 不总可靠（托盘可能经 app-launch-helper 换解释器、
-    源码运行时根本没有 dist-info）。优先级：session-trail 可执行文件所在
-    环境的 pip > 当前解释器的 pip 模块。
+    优先级：
+    1. 托盘重执行前透传的原解释器/启动器（SESSION_TRAIL_ORIGIN_PYTHON / _BIN）
+    2. 本包所在 site-packages 反推的环境
+    3. PATH 上的 session-trail 启动器所属环境
+    4. 当前解释器（仅限非重执行、非 PEP 668 受管、site-packages 可写）
     """
+    origin_py = os.environ.get("SESSION_TRAIL_ORIGIN_PYTHON")
+    if origin_py:
+        cmd = _pip_cmd_for_python(Path(origin_py))
+        if cmd is not None:
+            return cmd
+
+    origin_bin = os.environ.get("SESSION_TRAIL_ORIGIN_BIN")
+    if origin_bin:
+        cmd = _pip_cmd_for_launcher(Path(origin_bin))
+        if cmd is not None:
+            return cmd
+
+    pkg_bin = _site_packages_env_bin()
+    if pkg_bin is not None:
+        cmd = _pip_cmd_for_bin_dir(pkg_bin)
+        if cmd is not None:
+            return cmd
+
     trail = shutil.which("session-trail")
     if trail:
-        sibling_pip = Path(trail).parent / "pip"
-        if sibling_pip.is_file() and importlib.util.find_spec("pip") is not None:
-            return [str(sibling_pip), "install", "--upgrade", PACKAGE]
-    if importlib.util.find_spec("pip") is not None:
+        cmd = _pip_cmd_for_launcher(Path(trail))
+        if cmd is not None:
+            return cmd
+
+    if (
+        not os.environ.get("SESSION_TRAIL_TRAY_REEXEC")
+        and _current_env_writable()
+        and importlib.util.find_spec("pip") is not None
+    ):
         return [sys.executable, "-m", "pip", "install", "--upgrade", PACKAGE]
     return None
 
 
 def upgrade_plan() -> dict | None:
     """返回升级命令计划；None 表示该环境无法自升级（附手动提示）。"""
-    if _externally_managed():
-        return None
     if _is_pipx() and shutil.which("pipx"):
         return {"kind": "pipx", "cmd": ["pipx", "upgrade", PACKAGE]}
     pip_cmd = _installing_pip_command()
@@ -160,10 +324,13 @@ def upgrade_plan() -> dict | None:
 
 
 def manual_hint() -> str:
-    if _externally_managed():
-        return "pip install --upgrade session-trail（当前为系统受管环境，请用虚拟环境/pipx）"
     if _is_pipx():
         return "pipx upgrade session-trail"
+    origin_py = os.environ.get("SESSION_TRAIL_ORIGIN_PYTHON")
+    if origin_py and Path(origin_py).is_file() and _bin_dir_is_safe_target(Path(origin_py).parent):
+        return f"{origin_py} -m pip install --upgrade session-trail"
+    if os.environ.get("SESSION_TRAIL_TRAY_REEXEC") or not _current_env_writable():
+        return "在虚拟环境中执行 pip install --upgrade session-trail（或 pipx upgrade session-trail）"
     return f"{sys.executable} -m pip install --upgrade session-trail"
 
 

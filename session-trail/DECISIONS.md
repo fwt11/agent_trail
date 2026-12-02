@@ -29,3 +29,9 @@
   单来源保持简报/视图两种模式，多来源仅"带历史视图"且显式传 layers（广度优先：每来源先取
   最近会话保证代表，再轮转补至 ≤8 层，不依赖 auto_layers 兜底以免无视用户选择）；auto_layers
   本身也从纯时间截断改为按来源轮转。多来源合并简报暂不做（简报构建器是单会话的）。
+- 2026-12-02 自升级（`update.py` + `tray/app.py`）以“包实际安装环境”为唯一目标，绝不向系统 Python
+  写入或提示 `pip install`：修正 PEP 668 标记路径为 `stdlib / "EXTERNALLY-MANAGED"`（同时 venv 不受
+  基环境标记阻拦），托盘 `_reexec_with_system_python` 透传 `SESSION_TRAIL_ORIGIN_PYTHON` /
+  `SESSION_TRAIL_ORIGIN_BIN`，升级计划按 原解释器/原启动器 → `site-packages` 所属环境 → `PATH` 启动器
+  → 当前可写非重执行环境 解析，且任一候选目标均校验可写与非 PEP 668 受管；无法定位安全环境时返回
+  `None`，`manual_hint()` 提示在虚拟环境/pipx 中升级，不再拼出 `/usr/bin/python3 -m pip ...`。

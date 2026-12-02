@@ -1200,6 +1200,13 @@ def _reexec_with_system_python(argv: list[str], guard: "SingleInstance | None" =
             continue
         env = dict(os.environ)
         env["SESSION_TRAIL_TRAY_REEXEC"] = "1"
+        # 记住重执行前真正的安装环境解释器与启动器，避免自升级误把借壳的
+        # 系统 Python 当作升级目标。
+        if sys.executable:
+            env.setdefault("SESSION_TRAIL_ORIGIN_PYTHON", sys.executable)
+        origin_argv0 = Path(sys.argv[0]) if sys.argv and sys.argv[0] else None
+        if origin_argv0 is not None and origin_argv0.name.startswith("session-trail") and origin_argv0.is_file():
+            env.setdefault("SESSION_TRAIL_ORIGIN_BIN", os.path.abspath(str(origin_argv0)))
         existing = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = (
             package_root + os.pathsep + existing if existing else package_root

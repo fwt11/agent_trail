@@ -98,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         plan = update_mod.upgrade_plan()
         if plan is None:
-            print(f"无法在此环境自升级（PEP 668 或缺少 pip），请手动执行：{update_mod.manual_hint()}")
+            print(f"无法在此环境自升级（系统受管环境或缺少 pip），请手动升级：{update_mod.manual_hint()}")
             return 1
         print(f"运行升级：{' '.join(plan['cmd'])}")
         ok, output = update_mod.run_upgrade(plan["cmd"], on_line=print)
