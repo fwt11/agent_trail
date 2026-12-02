@@ -73,6 +73,8 @@ class AcpClient:
         self._writer_lock = threading.Lock()
         self._closed = threading.Event()
         self.session_id: str | None = None
+        # load_session 失败而回退 new_session 时由上层置 True，供下一回合一次性注入历史
+        self.resumed_fallback: bool = False
         self.config_options: list[dict] = []
         # 旧版规范的 modes 字段（availableModes/currentModeId）——部分
         # 适配器（codex-acp 等）用它而非 configOptions 表达权限模式。

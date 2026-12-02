@@ -536,6 +536,12 @@ jobs:
           _r = _c._adopt_session({"result": {"modes": {"availableModes": [], "currentModeId": "x"}}}, "session/load",
                                  fallback_session_id="sess_fb")
           assert _c.session_id == "sess_fb", _c.session_id
+          # ACP 构造期间不得提前挂真实 on_update（防 session/load 历史回放污染新回合），
+          # 且已有 acp_session_id 的旧线程不得被 _pending_sessions 空白会话劫持
+          _chat_src = (Path("src/session_trail/chat.py")).read_text(encoding="utf-8")
+          assert "if not thread.acp_session_id:" in _chat_src
+          assert "on_update=lambda _update: None" in _chat_src
+          assert "client.resumed_fallback = True" in _chat_src
           # ACP 空闲回收：有进行中回合的线程绝不被回收
           from session_trail.chat import ChatManager as _CM, _TurnBase as _TB
           with tempfile.TemporaryDirectory() as tmp:
@@ -986,6 +992,9 @@ jobs:
               assert f'document.getElementById("{_element_id}").hidden = true;' in _set_chat_mode.group(1), (
                   f"setChatMode must hide {_element_id}"
               )
+          # done 事件必须受 if (displayed) 守卫，防后台线程结束覆写当前查看线程的直播气泡
+          _done_block = _re.search(r'if\s*\(event\.type\s*===\s*"done"\)\s*\{(.*?)\n  \}', _src, _re.S)
+          assert _done_block and "if (displayed)" in _done_block.group(1), "done branch must guard with if (displayed)"
           print("app.js reference integrity OK")
 
           # 14) zcode ACP 通道：ZCODE_BIN 发现 + npx 命令构建（离线）

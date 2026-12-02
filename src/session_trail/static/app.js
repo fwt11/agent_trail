@@ -2137,11 +2137,13 @@ function handleChatEvent(threadId, event) {
     }
   }
   if (event.type === "done") {
-    const bubble = container.querySelector(".chat-msg.is-streaming:last-of-type");
-    if (bubble) {
-      bubble.classList.remove("is-streaming");
-      const blocksHost = bubble.querySelector(".chat-msg-blocks");
-      if (blocksHost) renderBlocksInto(blocksHost, stream.blocks, { streaming: false });
+    if (displayed) {
+      const bubble = container.querySelector(".chat-msg.is-streaming:last-of-type");
+      if (bubble) {
+        bubble.classList.remove("is-streaming");
+        const blocksHost = bubble.querySelector(".chat-msg-blocks");
+        if (blocksHost) renderBlocksInto(blocksHost, stream.blocks, { streaming: false });
+      }
     }
   }
 }

@@ -969,36 +969,43 @@ class ChatManager:
         return client if client.alive else None
 
     def _ensure_acp_client(self, thread: ChatThread, acp_command: tuple[str, ...]) -> AcpClient:
-        """复用或新建线程的 ACP 会话；优先：预建会话（工作目录一致时）
+        """复用或新建线程的 ACP 会话；优先：新线程复用预建会话（工作目录一致时）
         → 恢复历史会话 → 新建。"""
         existing = self._acp_client(thread.id)
         if existing is not None:
             return existing
-        # 起始页预建的会话：工作目录一致时直接绑定到线程（配置零等待）。
-        with self._acp_lock:
-            pending = self._pending_sessions.pop(thread.source, None)
-        if pending is not None and pending[0].alive and pending[0].session_id:
-            client = pending[0]
-            if Path(client.cwd).resolve() == Path(thread.workdir).resolve():
-                self._bind_client(thread, client)
-                return client
-            client.close()  # 工作目录不同：预建会话作废，按线程目录重建
+        # 仅当线程尚无 acp_session_id（全新线程）时才复用起始页预建的空白会话，
+        # 避免空白预建会话劫持已有旧线程、跳过 load_session 造成失忆。
+        if not thread.acp_session_id:
+            with self._acp_lock:
+                pending = self._pending_sessions.pop(thread.source, None)
+            if pending is not None and pending[0].alive and pending[0].session_id:
+                client = pending[0]
+                if Path(client.cwd).resolve() == Path(thread.workdir).resolve():
+                    self._bind_client(thread, client)
+                    return client
+                client.close()  # 工作目录不同：预建会话作废，按线程目录重建
         resolved_command = list(acp_command)
         if not shutil.which(resolved_command[0]):
             backend = CHAT_BACKENDS.get(thread.source)
             resolved = backend.resolve_executable() if backend else None
             if resolved:
                 resolved_command[0] = resolved
+        # 握手与 session/load 期间不挂真实 on_update/on_permission 回调：
+        # 按 ACP 规范，session/load 返回前会全量回放历史 session/update 通知，
+        # 若此时已挂真实回调会把旧会话历史污染进新一轮回复与 blocks_json。
+        # 等 load_session()/new_session() 完成后再由 _bind_client() 挂上真实回调。
         client = AcpClient(
             command=resolved_command,
             env=self._acp_env(CHAT_BACKENDS.get(thread.source)),
             cwd=thread.workdir,
-            on_update=lambda update, thread_id=thread.id: self._handle_acp_update(thread_id, update),
-            on_permission=lambda params, thread_id=thread.id: self._handle_acp_permission(thread_id, params),
+            on_update=lambda _update: None,
+            on_permission=lambda _params: {"outcome": {"outcome": "cancelled"}},
             on_closed=lambda thread_id=thread.id: self._drop_acp_client(thread_id),
         )
         client.start()
         resumed = False
+        had_prev_session = bool(thread.acp_session_id)
         if thread.acp_session_id:
             try:
                 client.load_session(thread.acp_session_id, thread.workdir)
@@ -1007,6 +1014,10 @@ class ChatManager:
                 resumed = False  # 会话失效则新开
         if not resumed:
             client.new_session(thread.workdir)
+            if had_prev_session:
+                # 即使本次 _ensure_acp_client 由 thread_config() 提前触发，
+                # 也能在后续第一轮 _AcpTurn 时感知到“刚从失联旧会话回退到新会话”。
+                client.resumed_fallback = True
         self._bind_client(thread, client)
         return client
 
@@ -1173,6 +1184,7 @@ class ChatManager:
             with self._acp_lock:
                 self._approvals.pop(approval_id, None)
             self.store.resolve_approval(approval_id, option_id, timeout=option_id is None)
+            self._touch_acp(thread_id)
         if option_id is None:
             return {"outcome": {"outcome": "cancelled"}}
         return {"outcome": {"outcome": "selected", "optionId": option_id}}
@@ -1250,11 +1262,13 @@ class _AcpTurn(_TurnBase, threading.Thread):
             )
             return _content_blocks(recovered_prompt, atts)
 
-        send_blocks = (
-            _blocks_with_recovery()
-            if resumed_ref and client.session_id and client.session_id != resumed_ref
-            else self.content_blocks
+        need_recovery = bool(
+            client.resumed_fallback
+            or (resumed_ref and client.session_id and client.session_id != resumed_ref)
         )
+        if client.resumed_fallback:
+            client.resumed_fallback = False
+        send_blocks = _blocks_with_recovery() if need_recovery else self.content_blocks
         try:
             stop_reason = client.prompt_blocks(send_blocks)
         except AcpError as error:
@@ -1271,8 +1285,13 @@ class _AcpTurn(_TurnBase, threading.Thread):
                 self._emit({"type": "error", "text": str(error)})
                 return
             self.thread = fresh
+            # 清空失败前已吐出的半截缓冲，避免与重试后的新回复拼在一起落库。
+            self.assistant_text.clear()
+            self.thought_text.clear()
+            self.blocks.clear()
             try:
                 client = self.manager._ensure_acp_client(self.thread, self.acp_command)
+                client.resumed_fallback = False
                 self.manager._touch_acp(self.thread.id)
                 _apply_config(client)
                 stop_reason = client.prompt_blocks(_blocks_with_recovery())

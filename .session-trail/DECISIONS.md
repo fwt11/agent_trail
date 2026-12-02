@@ -58,3 +58,10 @@
   `<workdir>/.session-trail/`，通过 `resolve_memory_dir` 平滑兼容读取/沿用已有旧项目中的
   `session-trail/` 目录，避免同一项目并存两套目录；本仓库已同步迁移至 `.session-trail/` 并更新
   `AGENTS.md`/`CLAUDE.md`/`KIMI.md`。
+- 2026-12-02 ACP 续接与多线程审核加固：`_ensure_acp_client` 在 `start()` / `load_session()`
+  期间使用空 `on_update`/`on_permission` 回调，完成后再经 `_bind_client` 挂载真实回调（屏蔽
+  CodeBuddy 等在 `session/load` 返回前全量回放历史通知污染新一轮）；仅 `not thread.acp_session_id`
+  的新线程复用 `_pending_sessions`（防空白预建会话劫持旧线程）；`load_session` 失败回退
+  `new_session` 时置 `client.resumed_fallback = True` 一次性标记，解决 `thread_config()` 提前
+  落盘新 ID 导致漏注 `thread-history.md`；重试前清空半截缓冲、审批 `finally` 补 `_touch_acp`；
+  前端 `app.js` `done` 事件补 `if (displayed)` 守卫防止后台线程覆写当前查看线程的直播气泡。
