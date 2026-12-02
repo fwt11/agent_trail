@@ -169,7 +169,7 @@ class LocalStore:
         self._connection.execute(
             "CREATE INDEX IF NOT EXISTS chat_approvals_thread ON chat_approvals(thread_id, status)"
         )
-        for column in ("attachments_json", "thinking"):
+        for column in ("attachments_json", "thinking", "blocks_json"):
             try:
                 self._connection.execute(
                     f"ALTER TABLE chat_messages ADD COLUMN {column} TEXT"
@@ -472,11 +472,12 @@ class LocalStore:
         created_at: str,
         attachments: list[dict] | None = None,
         thinking: str = "",
+        blocks: list[dict] | None = None,
     ) -> int:
         with self._lock, self._connection:
             cursor = self._connection.execute(
-                "INSERT INTO chat_messages (thread_id, role, text, created_at, attachments_json, thinking) "
-                "VALUES (?,?,?,?,?,?)",
+                "INSERT INTO chat_messages (thread_id, role, text, created_at, attachments_json, thinking, blocks_json) "
+                "VALUES (?,?,?,?,?,?,?)",
                 (
                     thread_id,
                     role,
@@ -484,6 +485,7 @@ class LocalStore:
                     created_at,
                     json.dumps(attachments, ensure_ascii=False) if attachments else None,
                     thinking or None,
+                    json.dumps(blocks, ensure_ascii=False) if blocks else None,
                 ),
             )
             self._connection.execute(
@@ -494,8 +496,8 @@ class LocalStore:
     def thread_messages(self, thread_id: str, limit: int = 1000) -> list[ChatMessage]:
         with self._lock:
             rows = self._connection.execute(
-                "SELECT id, thread_id, role, text, created_at, attachments_json, thinking FROM chat_messages "
-                "WHERE thread_id=? ORDER BY id LIMIT ?",
+                "SELECT id, thread_id, role, text, created_at, attachments_json, thinking, blocks_json "
+                "FROM chat_messages WHERE thread_id=? ORDER BY id LIMIT ?",
                 (thread_id, limit),
             ).fetchall()
             messages = []
@@ -506,10 +508,19 @@ class LocalStore:
                         attachments = json.loads(row[5])
                     except (json.JSONDecodeError, UnicodeDecodeError):
                         attachments = []
+                blocks = []
+                if row[7]:
+                    try:
+                        parsed = json.loads(row[7])
+                        if isinstance(parsed, list):
+                            blocks = parsed
+                    except (json.JSONDecodeError, UnicodeDecodeError):
+                        blocks = []
                 messages.append(
                     ChatMessage(
                         id=row[0], thread_id=row[1], role=row[2], text=row[3],
                         created_at=row[4], attachments=attachments, thinking=row[6] or "",
+                        blocks=blocks,
                     )
                 )
             return messages

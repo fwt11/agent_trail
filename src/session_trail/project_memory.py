@@ -1,4 +1,4 @@
-"""项目记忆三件套：`<workdir>/session-trail/{PROJECT,DECISIONS,TASKS}.md`。
+"""项目记忆三件套：`<workdir>/.session-trail/{PROJECT,DECISIONS,TASKS}.md`。
 
 对标 Orbital 的五类记忆文件（PROJECT_STATE/DECISIONS/LESSONS/queue），
 收敛为三件套：项目状态 / 决定与理由（append-only）/ 待办（含终态语义）。
@@ -6,6 +6,10 @@
 写入纪律（第一期，交接驱动）：只在交接时初始化（源素材填充）与追加
 TASKS 增量；不做回合结束的 record turn（第二版再上）。用户可用
 `--no-memory` / SESSION_TRAIL_NO_MEMORY 整体关闭。
+
+目录约定：新建统一使用隐藏目录 `.session-trail/`（与全局 `~/.session-trail/`
+一致，不污染项目根目录）；若旧项目已存在 `session-trail/`，读取与增量写入
+平滑兼容。
 
 格式约定（供各 agent 直接阅读）：
 - PROJECT.md：`## 当前状态` 正文段 + `## 下一步` 列表
@@ -20,7 +24,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-MEMORY_DIR = "session-trail"
+MEMORY_DIR = ".session-trail"
+LEGACY_MEMORY_DIR = "session-trail"
 PROJECT_FILE = "PROJECT.md"
 DECISIONS_FILE = "DECISIONS.md"
 TASKS_FILE = "TASKS.md"
@@ -37,7 +42,20 @@ def no_memory() -> bool:
 
 
 def memory_dir(workdir: str | Path) -> Path:
+    """新建记忆三件套的默认目录（隐藏目录 `.session-trail/`）。"""
     return Path(workdir).expanduser() / MEMORY_DIR
+
+
+def resolve_memory_dir(workdir: str | Path) -> Path:
+    """解析项目记忆目录：优先 `.session-trail/`，不存在时兼容旧 `session-trail/`。"""
+    root = Path(workdir).expanduser()
+    primary = root / MEMORY_DIR
+    if primary.is_dir():
+        return primary
+    legacy = root / LEGACY_MEMORY_DIR
+    if legacy.is_dir():
+        return legacy
+    return primary
 
 
 @dataclass
@@ -53,7 +71,7 @@ class ProjectMemory:
         return not self.missing or bool(self.project or self.decisions or self.tasks)
 
     def paths(self) -> list[str]:
-        base = memory_dir(self.workdir)
+        base = resolve_memory_dir(self.workdir)
         return [
             str(base / name)
             for name in (PROJECT_FILE, DECISIONS_FILE, TASKS_FILE)
@@ -62,7 +80,7 @@ class ProjectMemory:
 
 
 def read_memory(workdir: str | Path) -> ProjectMemory:
-    base = memory_dir(workdir)
+    base = resolve_memory_dir(workdir)
     state = ProjectMemory(workdir=str(workdir))
     for attr, name in (
         ("project", PROJECT_FILE),
@@ -87,10 +105,10 @@ def _fmt_now() -> str:
 def initialize_memory(workdir: str | Path, source_label: str, brief: str) -> list[Path]:
     """交接驱动的三件套初始化：不存在才创建（绝不覆盖用户已有记忆）。
 
-    PROJECT 从简报头部提取标题与时间；TASKS 留空清单由 agent 维护；
-    DECISIONS 记录初始化事实。
+    新项目统一在 `.session-trail/` 下创建；若项目已有旧 `session-trail/` 目录则沿用，
+    避免同一项目并存两套记忆目录。
     """
-    base = memory_dir(workdir)
+    base = resolve_memory_dir(workdir)
     base.mkdir(parents=True, exist_ok=True)
     created: list[Path] = []
     project_path = base / PROJECT_FILE
@@ -133,15 +151,15 @@ BRIDGE_END = "<!-- session-trail:project-memory end -->"
 NATIVE_MEMORY_FILES = ("AGENTS.md", "CLAUDE.md", "KIMI.md")
 
 
-def _bridge_block() -> str:
+def _bridge_block(dir_name: str = MEMORY_DIR) -> str:
     """受管理的引用段：指向三件套，agent 每次会话自动读到。"""
     return (
         f"{BRIDGE_BEGIN}\n"
         "## 项目记忆（session-trail 维护）\n\n"
         "以下文件是本项目的权威记忆，任务开始时请先阅读，状态变化时同步更新：\n\n"
-        f"- 项目状态：`session-trail/{PROJECT_FILE}`\n"
-        f"- 已有决定：`session-trail/{DECISIONS_FILE}`\n"
-        f"- 任务清单：`session-trail/{TASKS_FILE}`\n"
+        f"- 项目状态：`{dir_name}/{PROJECT_FILE}`\n"
+        f"- 已有决定：`{dir_name}/{DECISIONS_FILE}`\n"
+        f"- 任务清单：`{dir_name}/{TASKS_FILE}`\n"
         f"{BRIDGE_END}\n"
     )
 
@@ -157,7 +175,7 @@ def sync_native_memory(workdir: str | Path) -> dict:
     base = Path(workdir).expanduser()
     if not base.is_dir():
         return {}
-    block = _bridge_block()
+    block = _bridge_block(resolve_memory_dir(base).name)
     actions: dict[str, str] = {}
     for name in NATIVE_MEMORY_FILES:
         path = base / name
@@ -191,7 +209,7 @@ def append_task_notes(workdir: str | Path, notes: list[str], source_label: str) 
     """交接收束时把待办增量追加进 TASKS.md（存在才写，不初始化）。"""
     if not notes:
         return False
-    tasks_path = memory_dir(workdir) / TASKS_FILE
+    tasks_path = resolve_memory_dir(workdir) / TASKS_FILE
     if not tasks_path.is_file():
         return False
     lines = [f"- [ ] {note}（来自 {source_label} 交接）" for note in notes]

@@ -529,6 +529,54 @@ jobs:
           assert _upd._version_tuple("0.10.0") > _upd._version_tuple("0.9.9")
           assert _upd._version_tuple("0.6.0rc1") >= _upd._version_tuple("0.6.0")
           assert _upd.has_update("0.4.0", "0.6.0") and not _upd.has_update("0.6.0", "0.3.3")
+          # ACP load_session：响应不回传 sessionId 时以入参兜底（CodeBuddy/Kimi 实测方言）
+          from session_trail.acp import AcpClient as _AcpClient
+          _c = object.__new__(_AcpClient)
+          _c.session_id = None
+          _r = _c._adopt_session({"result": {"modes": {"availableModes": [], "currentModeId": "x"}}}, "session/load",
+                                 fallback_session_id="sess_fb")
+          assert _c.session_id == "sess_fb", _c.session_id
+          # ACP 空闲回收：有进行中回合的线程绝不被回收
+          from session_trail.chat import ChatManager as _CM, _TurnBase as _TB
+          with tempfile.TemporaryDirectory() as tmp:
+              _st = LocalStore(Path(tmp) / "r.sqlite")
+              _mgr = _CM(_st, [], uploads_dir=Path(tmp) / "uploads", probe_configs=False)
+              _busy = _TB()
+              _busy.thread_id = "t_busy"
+              with _mgr._lock:
+                  _mgr._turns["x"] = _busy
+              class _FakeClient:
+                  def __init__(self):
+                      self.closed = False
+                  def close(self):
+                      self.closed = True
+              with _mgr._acp_lock:
+                  _mgr._acp_clients["t_busy"] = (_FakeClient(), 0.0)   # 早已超时
+                  _mgr._acp_clients["t_idle"] = (_FakeClient(), 0.0)   # 无回合，应回收
+              reaped = _mgr._reap_idle_clients(now=10**9)
+              assert "t_busy" not in reaped and "t_idle" in reaped, reaped
+              assert not _mgr._acp_clients["t_busy"][0].closed
+              assert _mgr._acp_clients["t_busy"][1] == 0.0  # 活跃线程的引用未动
+              _mgr.close_all()
+              _st.close()
+          # blocks_json：回合块（thought/tool/text 有序）随消息落库并可读回
+          with tempfile.TemporaryDirectory() as tmp:
+              _st = LocalStore(Path(tmp) / "b.sqlite")
+              _mgr2 = _CM(_st, [], uploads_dir=Path(tmp) / "up", probe_configs=False)
+              _th = _mgr2.create_thread("codex", str(tmp), "blocks 测试")
+              _st.append_chat_message(_th.id, "assistant", "最终结论", "2026-01-01T00:00:00+00:00",
+                                      thinking="全部思考", blocks=[
+                                          {"type": "thought", "text": "先想想"},
+                                          {"type": "tool", "toolCallId": "c1", "title": "读文件", "kind": "read", "status": "completed"},
+                                          {"type": "text", "text": "第一阶段结论"},
+                                          {"type": "tool", "toolCallId": "c2", "title": "跑测试", "kind": "execute", "status": "failed"},
+                                          {"type": "text", "text": "最终结论"},
+                                      ])
+              _msg = _st.thread_messages(_th.id)[0]
+              assert len(_msg.blocks) == 5 and _msg.blocks[1]["type"] == "tool"
+              assert _msg.blocks[3]["status"] == "failed" and _msg.blocks[4]["text"] == "最终结论"
+              _mgr2.close_all()
+              _st.close()
           with tempfile.TemporaryDirectory() as tmp:
               _upd.write_cache(Path(tmp), "9.9.9")
               assert _upd.latest_version(Path(tmp)) == "9.9.9"  # 一天内直读缓存
@@ -734,15 +782,19 @@ jobs:
           _ = polish_result  # 结构已验，此处确认引用无异常
 
           # 10.2) 项目记忆三件套：初始化不覆盖 + 简报点名 + no_memory 开关
-          from session_trail.project_memory import initialize_memory, read_memory, memory_dir, no_memory as _no_mem
+          from session_trail.project_memory import (
+              initialize_memory, read_memory, memory_dir, resolve_memory_dir, no_memory as _no_mem,
+          )
           workdir2 = Path(tmp) / "proj2"; workdir2.mkdir()
           created_paths = initialize_memory(workdir2, "codex zs", result.brief)
           assert [p.name for p in created_paths] == ["PROJECT.md", "DECISIONS.md", "TASKS.md"]
+          assert created_paths[0].parent == workdir2 / ".session-trail"  # 新建统一隐藏目录
           state = read_memory(workdir2)
           assert not state.missing and "项目记忆初始化" in state.decisions
           again = initialize_memory(workdir2, "again", "")
           assert again == []  # 不覆盖已有
           assert (memory_dir(workdir2) / "TASKS.md").is_file()
+          assert resolve_memory_dir(workdir2) == memory_dir(workdir2)
           # SESSION_TRAIL_NO_MEMORY 开关
           os.environ["SESSION_TRAIL_NO_MEMORY"] = "1"
           assert _no_mem()
@@ -757,13 +809,19 @@ jobs:
           assert _actions["AGENTS.md"] == "appended" and "CLAUDE.md" in _actions
           _content = (_wd2 / "AGENTS.md").read_text(encoding="utf-8")
           assert "用户原始内容" in _content and _content.count("session-trail:project-memory begin") == 1
+          assert ".session-trail/PROJECT.md" in _content
           _sync(_wd2)  # 二次同步幂等
           assert ((_wd2 / "AGENTS.md").read_text(encoding="utf-8").count("session-trail:project-memory begin") == 1)
-          # 三件套旧目录兼容读取（独立目录避开 10.2 已建的新三件套）
+          # 三件套旧目录兼容读取（独立目录避开 10.2 已建的新三件套）：
+          # legacy session-trail/ 下可读、可追加增量，且不会新建第二套 .session-trail/
           _legacy_wd = Path(tmp) / "legacy_wd"; _legacy_wd.mkdir()
           (_legacy_wd / "session-trail").mkdir()
           (_legacy_wd / "session-trail" / "PROJECT.md").write_text("# 旧记忆", encoding="utf-8")
           assert "旧记忆" in _rmem(_legacy_wd).project
+          assert resolve_memory_dir(_legacy_wd) == _legacy_wd / "session-trail"
+          _legacy_created = initialize_memory(_legacy_wd, "legacy", "")
+          assert all(p.parent == _legacy_wd / "session-trail" for p in _legacy_created)
+          assert not (_legacy_wd / ".session-trail").exists()  # 沿用旧目录，不并存两套
           print("workdir awareness + memory bridge OK")
 
           # 11) 会话视图（overlay）：多层时间归并 + 派生线程 + 自层注入
@@ -924,9 +982,9 @@ jobs:
               assert has_def, f"{_fn} called but never defined ({uses} refs)"
           _set_chat_mode = _re.search(r"function\s+setChatMode\s*\([^)]*\)\s*\{(.*?)^\}", _src, _re.S | _re.M)
           assert _set_chat_mode, "setChatMode missing from app.js"
-          for _element_id in ("chat-agent-switch", "chat-agent-switch-menu"):
+          for _element_id in ("chat-agent-switch", "chat-agent-switch-menu", "workdir-history"):
               assert f'document.getElementById("{_element_id}").hidden = true;' in _set_chat_mode.group(1), (
-                  f"setChatMode('start') must hide {_element_id}"
+                  f"setChatMode must hide {_element_id}"
               )
           print("app.js reference integrity OK")
 

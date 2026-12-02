@@ -984,6 +984,7 @@ async function openSessionFromSearch(hit) {
 
 function switchView(view) {
   try { window.localStorage.setItem("session-trail.view", view); } catch (error) { /* 隐私模式 */ }
+  document.body.dataset.view = view;
   document.getElementById("view-timeline").hidden = view !== "timeline";
   document.getElementById("view-chat").hidden = view !== "chat";
   const skillsView = document.getElementById("view-skills");
@@ -1035,7 +1036,6 @@ function setChatMode(mode) {
   document.getElementById("chat-header").hidden = startMode;
   document.getElementById("chat-start").hidden = !startMode;
   document.getElementById("chat-messages").hidden = startMode;
-  document.getElementById("chat-suggestions").hidden = !startMode;
   document.getElementById("workdir-toggle").hidden = !startMode;
   if (startMode) {
     document.getElementById("chat-agent-switch").hidden = true;
@@ -1053,6 +1053,7 @@ function setChatMode(mode) {
     checkWorkdirHistory().catch(() => {}); // 交接面板的来源/计数会过期，进起始页时刷新
   } else {
     document.getElementById("workdir-row").hidden = true;
+    document.getElementById("workdir-history").hidden = true;
   }
   updateComposerPlaceholder();
   if (startMode) loadStartConfig().catch(() => {});
@@ -1125,11 +1126,13 @@ async function loadChatThreads() {
     item.dataset.threadId = thread.id;
     if (thread.id === chatState.activeThreadId) item.classList.add("is-active");
     const body = element("span", "thread-body");
+    const titleEl = element("span", "thread-title", thread.title || t("chat.title"));
+    titleEl.title = thread.title || t("chat.title");
     const pathLine = element("span", "thread-path", thread.workdir || "");
     pathLine.title = thread.workdir || "";
     if (!thread.workdir) pathLine.hidden = true;
     body.append(
-      element("span", "thread-title", thread.title || t("chat.title")),
+      titleEl,
       pathLine,
       element("span", "thread-meta", `${sourceLabel(thread.source)} · ${formatTime(thread.updated_at)}`),
     );
@@ -1155,10 +1158,13 @@ async function selectThread(threadId) {
   const thread = result.thread;
   chatState.activeThread = thread;
   const header = document.getElementById("chat-header");
-  const existingMark = header.querySelector(".tool-mark");
+  const headerInner = header.querySelector(".chat-header-inner") || header;
+  const existingMark = headerInner.querySelector(".tool-mark");
   if (existingMark) existingMark.remove();
-  header.prepend(makeToolMark(thread.source));
-  document.getElementById("chat-title").textContent = thread.title || t("chat.title");
+  headerInner.prepend(makeToolMark(thread.source));
+  const titleEl = document.getElementById("chat-title");
+  titleEl.textContent = thread.title || t("chat.title");
+  titleEl.title = thread.title || t("chat.title");
   // 项目路径：标题下方显著显示（文件夹图标 + 等宽完整路径）
   const workdirLine = document.getElementById("chat-workdir-line");
   if (thread.workdir) {
@@ -1207,13 +1213,17 @@ async function selectThread(threadId) {
       container.append(element("div", "chat-view-divider", t("overlay.divider")));
       prevSpeaker = null; // 分隔线重新开头像
     }
-    if (item.role === "assistant" && item.thinking) {
-      container.append(makeThoughtBlock(item.thinking));
+    const showMeta = !(item.role === "assistant" && prevSpeaker === thread.source);
+    let node;
+    if (item.role === "assistant") {
+      const blocks = normalizeMessageBlocks(item);
+      node = makeAssistantBlocksNode(blocks, { agent: thread.source, showMeta });
+    } else {
+      node = makeMessageNode(item.role, markdownToHtml(item.text), {
+        agent: thread.source,
+        showMeta,
+      });
     }
-    const node = makeMessageNode(item.role, markdownToHtml(item.text), {
-      agent: thread.source,
-      showMeta: !(item.role === "assistant" && prevSpeaker === thread.source),
-    });
     // 消息动作（图标，悬停浮现）：用户=编辑+删除；助手=重新生成。
     // 底层只读消息无动作。重新生成需要它前面有一条本线程用户消息。
     const prevOwnUser = (item.role === "assistant" && lastOwnUser) ? { ...lastOwnUser } : null;
@@ -1230,31 +1240,22 @@ async function selectThread(threadId) {
     }
   }
   container.scrollTop = container.scrollHeight;
-  // 该线程回合进行中：把累计的思考/正文接回视图（事件路由只在查看时写 DOM，
-  // 切走期间的输出都攒在 stream 缓冲里），后续事件从这里继续增量渲染。
+  // 该线程回合进行中：把累计的有序过程块（思考/工具/正文）接回视图，
+  // 后续流式事件从这里继续增量渲染。
   const stream = chatState.streams[threadId];
   if (stream) {
-    if (stream.thinking) {
-      const details = document.createElement("details");
-      details.className = "chat-thought";
-      details.open = true;
-      const body = element("div", "chat-thought-body", stream.thinking);
-      body.dataset.raw = stream.thinking;
-      details.append(element("summary", "", t("chat.thought_running")), body);
-      container.append(details);
-      chatState.thoughtNode = details;
-    }
-    if (stream.text) {
-      const bubble = makeMessageNode("assistant", markdownToHtml(stream.text), { streaming: true, agent: thread.source });
-      const body = bubble.querySelector(".md-body");
-      body.dataset.raw = stream.text;
-      body.dataset.shown = String(stream.text.length); // 渐显从全文起步，别把已显示内容重放一遍
+    if (stream.blocks && stream.blocks.length) {
+      const bubble = makeAssistantBlocksNode(stream.blocks, {
+        streaming: true,
+        agent: thread.source,
+        showMeta: prevSpeaker !== thread.source,
+      });
       container.append(bubble);
+    } else {
+      showTypingIndicator();
     }
-    showTypingIndicator();
   }
-  document.getElementById("chat-send").disabled = !!stream;
-  document.getElementById("chat-stop").hidden = !stream;
+  syncComposerState();
   updateComposerPlaceholder();
   loadThreadConfig(thread).catch(() => {});
   renderAgentSwitch(thread);
@@ -1346,7 +1347,7 @@ async function regenerateFrom(thread, userMsg) {
     showToast(error.payload?.message ? tb(error.payload.message) : t("chat.msg_delete_failed"));
     return;
   }
-  chatState.streams[thread.id] = { taskId: null, abort: null, text: "", thinking: "" };
+  chatState.streams[thread.id] = { taskId: null, abort: null, text: "", thinking: "", blocks: [] };
   syncComposerState();
   chatState.thoughtNode = null;
   chatState.stepsNode = null;
@@ -1398,6 +1399,12 @@ function renderAgentSwitch(thread) {
   if (!candidates.length) { wrap.hidden = true; return; }
   wrap.hidden = false;
   button.disabled = false;  // 每次渲染重置（上次切换的禁用态不残留）
+  button.replaceChildren(
+    makeToolMark(thread.source),
+    element("span", "agent-switch-name", sourceLabel(thread.source)),
+    element("span", "agent-switch-caret", "▾"),
+  );
+  button.title = t("chat.switch_to");
   for (const agent of candidates) {
     const entry = element("button", "agent-switch-item");
     entry.type = "button";
@@ -1928,136 +1935,200 @@ const STEP_STATUS_ICONS = Object.freeze({
   failed: "✗",
 });
 
-function ensureThoughtNode(container) {
-  if (chatState.thoughtNode && chatState.thoughtNode.isConnected) return chatState.thoughtNode;
-  const details = document.createElement("details");
-  details.className = "chat-thought";
-  details.open = true;
-  const summary = element("summary", "", t("chat.thought_running"));
-  const body = element("div", "chat-thought-body");
-  details.append(summary, body);
-  const bubble = container.querySelector(".chat-msg.is-streaming:last-of-type");
-  if (bubble) container.insertBefore(details, bubble);
-  else container.append(details);
-  chatState.thoughtNode = details;
-  return details;
-}
-
-// 历史消息的思考过程块：与实时流式同一 DOM 结构/样式（settle 后的形态）
-function makeThoughtBlock(text) {
-  const details = document.createElement("details");
-  details.className = "chat-thought";
-  details.append(
-    element("summary", "", t("chat.thought_done")),
-    element("div", "chat-thought-body", text),
-  );
-  return details;
-}
-
-function appendThought(text) {
-  const details = ensureThoughtNode(document.getElementById("chat-messages"));
-  const body = details.querySelector(".chat-thought-body");
-  body.dataset.raw = (body.dataset.raw || "") + text;
-  body.textContent = body.dataset.raw;
-  const container = document.getElementById("chat-messages");
-  container.scrollTop = container.scrollHeight;
-}
-
-function settleThought() {
-  const details = chatState.thoughtNode;
-  if (details && details.isConnected) {
-    details.open = false;
-    const summary = details.querySelector("summary");
-    if (summary) summary.textContent = t("chat.thought_done");
+// 旧历史消息没有 blocks_json 时，用 thinking + text 合成有序块，渲染路径统一
+function normalizeMessageBlocks(item) {
+  if (Array.isArray(item.blocks) && item.blocks.length) {
+    return item.blocks;
   }
-  chatState.thoughtNode = null;
+  const blocks = [];
+  if (item.thinking) blocks.push({ type: "thought", text: item.thinking });
+  if (item.text) blocks.push({ type: "text", text: item.text });
+  return blocks;
 }
 
-function ensureStepsNode(container) {
-  if (chatState.stepsNode && chatState.stepsNode.isConnected) return chatState.stepsNode;
-  const node = element("div", "chat-steps");
-  const bubble = container.querySelector(".chat-msg.is-streaming:last-of-type");
-  if (bubble) container.insertBefore(node, bubble);
-  else container.append(node);
-  chatState.stepsNode = node;
+// 与后端 _TurnBase._record_block 同构：按时间顺序累加思考/工具/正文块
+function appendStreamBlock(blocks, event) {
+  if (event.type === "thought" && event.text) {
+    const last = blocks[blocks.length - 1];
+    if (last && last.type === "thought") last.text += event.text;
+    else blocks.push({ type: "thought", text: event.text });
+    return;
+  }
+  if (event.type === "tool" && event.tool) {
+    const tool = event.tool;
+    const callId = String(tool.toolCallId || "");
+    const existing = callId
+      ? blocks.find((blk) => blk.type === "tool" && blk.toolCallId === callId)
+      : null;
+    if (existing) {
+      if (tool.title) existing.title = String(tool.title);
+      if (tool.kind) existing.kind = String(tool.kind);
+      if (tool.status) existing.status = String(tool.status);
+    } else {
+      blocks.push({
+        type: "tool",
+        toolCallId: callId,
+        title: String(tool.title || ""),
+        kind: String(tool.kind || ""),
+        status: String(tool.status || "pending"),
+      });
+    }
+    return;
+  }
+  if (event.type === "text" && event.text) {
+    const last = blocks[blocks.length - 1];
+    if (last && last.type === "text") {
+      if (event.replace) last.text = event.text;
+      else if (event.delta) last.text += event.text;
+      else last.text += `\n\n${event.text}`;
+    } else {
+      blocks.push({ type: "text", text: event.text });
+    }
+  }
+}
+
+// 将连续的思考/工具块折叠成一组，与正文块按真实时间顺序交错排列
+function groupChronologicalBlocks(blocks) {
+  const groups = [];
+  for (const blk of blocks || []) {
+    if (blk.type === "text") {
+      if (!blk.text) continue;
+      groups.push({ kind: "text", text: blk.text });
+    } else if (blk.type === "thought" || blk.type === "tool") {
+      if (blk.type === "thought" && !blk.text) continue;
+      const last = groups[groups.length - 1];
+      if (last && last.kind === "process") last.items.push(blk);
+      else groups.push({ kind: "process", items: [blk] });
+    }
+  }
+  return groups;
+}
+
+function formatProcessSummary(items, running) {
+  const hasThought = items.some((item) => item.type === "thought" && item.text);
+  const toolCount = items.filter((item) => item.type === "tool").length;
+  if (hasThought && toolCount > 0) {
+    return t(running ? "chat.process_both_running" : "chat.process_both_done", { n: String(toolCount) });
+  }
+  if (toolCount > 0) {
+    return t(running ? "chat.process_tools_running" : "chat.process_tools_done", { n: String(toolCount) });
+  }
+  return t(running ? "chat.thought_running" : "chat.thought_done");
+}
+
+function renderBlocksInto(blocksHost, blocks, { streaming = false, preserveOpen = null } = {}) {
+  const groups = groupChronologicalBlocks(blocks);
+  blocksHost.replaceChildren();
+  groups.forEach((group, index) => {
+    const isLast = index === groups.length - 1;
+    if (group.kind === "process") {
+      const running = streaming && isLast;
+      const details = document.createElement("details");
+      details.className = "chat-process";
+      details.dataset.groupIdx = String(index);
+      if (preserveOpen && preserveOpen.has(index)) {
+        details.open = preserveOpen.get(index);
+      } else {
+        details.open = running;
+      }
+      details.append(element("summary", "", formatProcessSummary(group.items, running)));
+      const body = element("div", "chat-process-body");
+      for (const item of group.items) {
+        if (item.type === "thought") {
+          body.append(element("div", "chat-thought-body", item.text));
+        } else if (item.type === "tool") {
+          const row = element("div", "chat-step");
+          if (item.toolCallId) row.dataset.callId = String(item.toolCallId);
+          const icon = STEP_STATUS_ICONS[item.status] || "·";
+          row.append(
+            element("span", `chat-step-icon status-${item.status || "pending"}`, icon),
+            element("span", "chat-step-title", item.title || item.kind || t("chat.step_tool")),
+          );
+          body.append(row);
+        }
+      }
+      details.append(body);
+      blocksHost.append(details);
+    } else if (group.kind === "text") {
+      const md = element("div", `md-body${streaming && isLast ? " is-streaming-tail" : ""}`);
+      md.innerHTML = markdownToHtml(group.text);
+      blocksHost.append(md);
+    }
+  });
+}
+
+function makeAssistantBlocksNode(blocks, { streaming = false, agent = null, showMeta = true } = {}) {
+  const node = element("div", `chat-msg role-assistant${streaming ? " is-streaming" : ""}`);
+  if (agent && showMeta) {
+    const meta = element("div", "chat-msg-meta");
+    meta.append(makeToolMark(agent));
+    node.append(meta);
+  }
+  const blocksHost = element("div", "chat-msg-blocks");
+  renderBlocksInto(blocksHost, blocks, { streaming });
+  node.append(blocksHost);
   return node;
 }
 
-function handleToolEvent(tool) {
-  const container = document.getElementById("chat-messages");
-  const steps = ensureStepsNode(container);
-  const id = tool.toolCallId || `${tool.title}:${tool.status}`;
-  let row = steps.querySelector(`[data-call-id="${CSS.escape(String(id))}"]`);
-  if (!row) {
-    row = element("div", "chat-step");
-    row.dataset.callId = String(id);
-    steps.append(row);
-  }
-  const icon = STEP_STATUS_ICONS[tool.status] || "·";
-  row.replaceChildren(
-    element("span", `chat-step-icon status-${tool.status || "pending"}`, icon),
-    element("span", "chat-step-title", tool.title || tool.kind || t("chat.step_tool")),
-  );
-  container.scrollTop = container.scrollHeight;
-}
-
-// 流式事件按线程路由：累计进该线程的 stream 缓冲，只有"正在查看这个线程"
+// 流式事件按线程路由：累计进该线程的 stream.blocks 缓冲，只有"正在查看这个线程"
 // 才写 DOM。切到别的线程时其他线程的回合照跑，切回来由 selectThread 用缓冲恢复。
 function handleChatEvent(threadId, event) {
   const stream = chatState.streams[threadId];
   if (!stream) return;
+  if (!Array.isArray(stream.blocks)) stream.blocks = [];
   const displayed = chatState.activeThreadId === threadId;
   const container = document.getElementById("chat-messages");
   if (displayed) removeTypingIndicator();
-  if (event.type === "thought" && event.text) {
-    stream.thinking += event.text;
-    if (displayed) appendThought(event.text);
-    return;
-  }
-  if (event.type === "tool" && event.tool) {
-    if (displayed) handleToolEvent(event.tool);
-    return;
-  }
   if (event.type === "title" && event.text) {
     if (displayed) document.getElementById("chat-title").textContent = event.text;
     loadChatThreads().catch(() => {});
     return;
   }
-  if (event.type === "text" && event.text) {
-    // 与 DOM 侧同一条合并规则：replace 整段替换最后一段，delta 续写，否则开新段
-    if (event.replace) {
-      const boundary = stream.text.lastIndexOf("\n\n");
-      stream.text = boundary >= 0 ? stream.text.slice(0, boundary + 2) + event.text : event.text;
-    } else if (event.delta && stream.text) {
-      stream.text += event.text;
-    } else {
-      stream.text += (stream.text ? "\n\n" : "") + event.text;
+  if (event.type === "thought" || event.type === "tool" || event.type === "text") {
+    if (event.type === "thought" && event.text) stream.thinking += event.text;
+    if (event.type === "text" && event.text) {
+      if (event.replace) {
+        const boundary = stream.text.lastIndexOf("\n\n");
+        stream.text = boundary >= 0 ? stream.text.slice(0, boundary + 2) + event.text : event.text;
+      } else if (event.delta && stream.text) {
+        stream.text += event.text;
+      } else {
+        stream.text += (stream.text ? "\n\n" : "") + event.text;
+      }
     }
+    appendStreamBlock(stream.blocks, event);
     if (!displayed) return;
-    settleThought();
     let bubble = container.querySelector(".chat-msg.is-streaming:last-of-type");
     if (!bubble) {
       const thread = chatState.threads.find((item) => item.id === threadId);
-      bubble = makeMessageNode("assistant", "", { streaming: true, agent: thread ? thread.source : null });
+      bubble = makeAssistantBlocksNode(stream.blocks, {
+        streaming: true,
+        agent: thread ? thread.source : null,
+      });
       container.append(bubble);
+    } else {
+      const blocksHost = bubble.querySelector(".chat-msg-blocks");
+      // 保留用户手工展开/收起过的历史过程块状态；仅当前活跃尾块随流自动展开/收拢
+      const preserveOpen = new Map();
+      const prevGroups = blocksHost.querySelectorAll("details.chat-process");
+      const lastPrevIdx = prevGroups.length ? Number(prevGroups[prevGroups.length - 1].dataset.groupIdx) : -1;
+      for (const det of prevGroups) {
+        const idx = Number(det.dataset.groupIdx);
+        if (idx !== lastPrevIdx) preserveOpen.set(idx, det.open);
+      }
+      renderBlocksInto(blocksHost, stream.blocks, { streaming: true, preserveOpen });
     }
-    const body = bubble.querySelector(".md-body");
-    const previous = body.dataset.raw || "";
-    const next = event.replace
-      ? event.text
-      : previous
-        ? (event.delta ? previous + event.text : `${previous}\n\n${event.text}`)
-        : event.text;
-    body.dataset.raw = next;
-    startReveal(body);
     container.scrollTop = container.scrollHeight;
     return;
   }
   if (event.type === "error") {
-    settleThought();
     if (displayed) {
       const bubble = container.querySelector(".chat-msg.is-streaming:last-of-type");
-      if (bubble) bubble.classList.remove("is-streaming");
+      if (bubble) {
+        bubble.classList.remove("is-streaming");
+        const blocksHost = bubble.querySelector(".chat-msg-blocks");
+        if (blocksHost) renderBlocksInto(blocksHost, stream.blocks, { streaming: false });
+      }
       const note = element("div", "chat-error", event.text || t("chat.agent_error"));
       container.append(note);
       container.scrollTop = container.scrollHeight;
@@ -2066,17 +2137,23 @@ function handleChatEvent(threadId, event) {
     }
   }
   if (event.type === "done") {
-    settleThought();
     const bubble = container.querySelector(".chat-msg.is-streaming:last-of-type");
-    if (bubble) bubble.classList.remove("is-streaming");
+    if (bubble) {
+      bubble.classList.remove("is-streaming");
+      const blocksHost = bubble.querySelector(".chat-msg-blocks");
+      if (blocksHost) renderBlocksInto(blocksHost, stream.blocks, { streaming: false });
+    }
   }
 }
 
-// 输入区状态跟随"正在查看的线程"：它在跑就禁发+显示停止，否则可发送
+// 输入区状态跟随"正在查看的线程"：它在跑就原位切到停止，否则显示发送
 function syncComposerState() {
   const stream = chatState.streams[chatState.activeThreadId];
-  document.getElementById("chat-send").disabled = !!stream;
-  document.getElementById("chat-stop").hidden = !stream;
+  const sendBtn = document.getElementById("chat-send");
+  const stopBtn = document.getElementById("chat-stop");
+  sendBtn.disabled = !!stream;
+  sendBtn.hidden = !!stream;
+  stopBtn.hidden = !stream;
 }
 
 async function sendPrompt() {
@@ -2089,7 +2166,7 @@ async function sendPrompt() {
     if (!thread) return;
   }
   const threadId = chatState.activeThreadId;
-  chatState.streams[threadId] = { taskId: null, abort: null, text: "", thinking: "" };
+  chatState.streams[threadId] = { taskId: null, abort: null, text: "", thinking: "", blocks: [] };
   syncComposerState();
   chatState.thoughtNode = null;
   chatState.stepsNode = null;
@@ -2482,14 +2559,6 @@ function bindControls() {
   document.getElementById("chat-workdir").addEventListener("change", () => {
     checkWorkdirHistory().catch(() => {});
   });
-  for (const button of document.querySelectorAll(".suggestion")) {
-    button.textContent = t(button.dataset.promptKey);
-    button.addEventListener("click", () => {
-      const input = document.getElementById("chat-input");
-      input.value = button.textContent;
-      input.focus();
-    });
-  }
   document.getElementById("chat-input").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();

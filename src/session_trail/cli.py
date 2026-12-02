@@ -46,7 +46,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument(
         "--no-memory",
         action="store_true",
-        help="disable the session-trail/ project memory trio (PROJECT/"
+        help="disable the .session-trail/ project memory trio (PROJECT/"
         "DECISIONS/TASKS.md); handoffs stop initializing and updating them",
     )
     tray = commands.add_parser("tray", help="system tray app (Linux native; Windows/macOS via [tray] extra)")

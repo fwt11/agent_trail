@@ -9,7 +9,7 @@
   <script src="/i18n.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
-<body>
+<body data-view="chat">
   <a class="skip-link" href="#timeline" data-i18n="skip.timeline">跳至时间线</a>
   <header class="topbar">
     <div class="brand" aria-label="Agent 足迹" data-i18n-attr="aria-label:brand.aria">
@@ -34,8 +34,8 @@
         <button type="button" data-lang="zh-CN">中</button>
         <button type="button" data-lang="en">EN</button>
       </div>
-      <button id="refresh-button" class="button button-dark" type="button">
-        <span class="refresh-symbol" aria-hidden="true">↻</span><span data-i18n="header.refresh">刷新足迹</span>
+      <button id="refresh-button" class="button button-icon" type="button" title="刷新足迹" aria-label="刷新足迹" data-i18n-attr="title:header.refresh;aria-label:header.refresh">
+        <span class="refresh-symbol" aria-hidden="true">↻</span><span class="sr-only" data-i18n="header.refresh">刷新足迹</span>
       </button>
     </div>
   </header>
@@ -122,7 +122,9 @@
   <main class="shell shell-chat" id="view-chat">
     <aside class="chat-sidebar">
       <section class="chat-new">
-        <button id="chat-new" class="button button-accent" type="button" data-i18n="chat.new">新建对话</button>
+        <button id="chat-new" class="button chat-new-button" type="button">
+          <span class="chat-new-plus" aria-hidden="true">＋</span><span data-i18n="chat.new">新建对话</span>
+        </button>
       </section>
       <section class="chat-threads-section" aria-labelledby="threads-heading">
         <h2 id="threads-heading" class="section-title" data-i18n="chat.threads">对话线程</h2>
@@ -132,15 +134,16 @@
     </aside>
     <section class="chat-area is-start" aria-labelledby="chat-title" id="chat-area">
       <header class="chat-header" id="chat-header" hidden>
-        <div>
-          <p class="eyebrow">CONVERSATION</p>
-          <h2 id="chat-title" data-i18n="chat.title">对话</h2>
-          <p id="chat-workdir-line" class="chat-workdir-line" hidden></p>
-        </div>
-        <div class="chat-header-right">
-          <span id="view-chip" class="view-chip" hidden></span>
-          <button id="view-refresh" class="chip-toggle" type="button" hidden data-i18n="overlay.refresh">刷新视图</button>
-          <p id="chat-context" class="chat-context"></p>
+        <div class="chat-header-inner">
+          <div class="chat-header-main">
+            <h2 id="chat-title" data-i18n="chat.title">对话</h2>
+            <p id="chat-workdir-line" class="chat-workdir-line" hidden></p>
+          </div>
+          <div class="chat-header-right">
+            <span id="view-chip" class="view-chip" hidden></span>
+            <button id="view-refresh" class="chip-toggle" type="button" hidden data-i18n="overlay.refresh">刷新视图</button>
+            <p id="chat-context" class="chat-context"></p>
+          </div>
         </div>
       </header>
       <div id="chat-start" class="chat-start">
@@ -154,15 +157,17 @@
         <div id="chat-attach-list" class="chat-attach-list" hidden></div>
         <textarea id="chat-input" rows="3" placeholder="…" data-i18n-attr="placeholder:chat.input_placeholder" maxlength="60000"></textarea>
         <div class="composer-actions">
-          <button id="chat-attach" class="chip-toggle" type="button" data-i18n="chat.attach">＋ 附件</button>
+          <button id="chat-attach" class="chip-toggle composer-chip" type="button" data-i18n="chat.attach">＋ 附件</button>
           <div id="chat-config" class="config-inline" hidden></div>
-          <div id="chat-agent-switch" class="agent-switch" hidden>
-            <span class="agent-switch-label" data-i18n="chat.switch_agent">换 Agent：</span>
-            <button id="chat-agent-switch-button" class="chip-toggle" type="button">换 Agent 继续… ▾</button>
-            <div id="chat-agent-switch-menu" class="agent-switch-menu" hidden></div>
+          <div class="composer-right">
+            <div id="chat-agent-switch" class="agent-switch" hidden>
+              <span class="agent-switch-label" data-i18n="chat.current_agent">当前 Agent</span>
+              <button id="chat-agent-switch-button" class="chip-toggle composer-chip" type="button"></button>
+              <div id="chat-agent-switch-menu" class="agent-switch-menu" hidden></div>
+            </div>
+            <button id="chat-stop" class="button button-danger composer-send" type="button" hidden data-i18n="chat.stop">停止</button>
+            <button id="chat-send" class="button button-accent composer-send" type="button" data-i18n="chat.send">发送</button>
           </div>
-          <button id="chat-stop" class="button button-danger" type="button" hidden data-i18n="chat.stop">停止</button>
-          <button id="chat-send" class="button button-accent composer-send" type="button" data-i18n="chat.send">发送</button>
         </div>
         <input id="chat-file-input" type="file" multiple hidden>
       </footer>
@@ -173,12 +178,6 @@
         <button id="fs-browse" class="chip-toggle" type="button" data-i18n="fs.browse">📁 浏览…</button>
       </div>
       <div id="workdir-history" class="workdir-history" hidden></div>
-      <div id="chat-suggestions" class="chat-suggestions">
-        <p class="section-title" data-i18n="chat.suggestions_heading">试试这些指令</p>
-        <button type="button" class="suggestion" data-prompt-key="chat.suggestion_1"></button>
-        <button type="button" class="suggestion" data-prompt-key="chat.suggestion_2"></button>
-        <button type="button" class="suggestion" data-prompt-key="chat.suggestion_3"></button>
-      </div>
       <div class="chat-drop-overlay" aria-hidden="true"><span data-i18n="chat.drop_hint">释放鼠标，添加为附件</span></div>
     </section>
   </main>

@@ -3,6 +3,9 @@
 - 初始化：2026-11-30 23:30 UTC（由 zcode sess_595ee22 的交接创建）
 - 来源会话简报见交接线程附件
 
+> 2026-12-02：记忆目录从 `session-trail/` 更名为隐藏目录 `.session-trail/`（本仓库自身已迁移）；
+> 新建项目统一用 `.session-trail/`，旧项目保留 `session-trail/` 时由 `resolve_memory_dir` 兼容读取。
+
 ## 当前状态
 
 - 起始页不再显示“换 Agent 继续”入口；已有对话线程内仍保留切换 Agent 功能。

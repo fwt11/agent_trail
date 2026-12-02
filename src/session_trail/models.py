@@ -169,6 +169,8 @@ class ChatMessage:
     attachments: list[dict] = field(default_factory=list)
     # 思考过程原文（ACP agent_thought_chunk 累积；历史渲染与实时一致）
     thinking: str = ""
+    # 按时间顺序交错的回合块：[{type: "thought"|"tool"|"text", ...}]
+    blocks: list[dict] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

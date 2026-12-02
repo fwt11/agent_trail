@@ -35,3 +35,26 @@
   `SESSION_TRAIL_ORIGIN_BIN`，升级计划按 原解释器/原启动器 → `site-packages` 所属环境 → `PATH` 启动器
   → 当前可写非重执行环境 解析，且任一候选目标均校验可写与非 PEP 668 受管；无法定位安全环境时返回
   `None`，`manual_hint()` 提示在虚拟环境/pipx 中升级，不再拼出 `/usr/bin/python3 -m pip ...`。
+- 2026-12-02 对话视图与顶栏整理：修 5 处错位/泄漏 Bug 并统一视觉降噪——`setChatMode("thread")`
+  显式隐藏 `#workdir-history`（CI 第 13 节加回归断言）；顶栏按 `body[data-view]` 只在时间线显示
+  扫描元数据、刷新改为 32px 图标按钮并收紧顶栏至 56px；侧栏 `.thread-list` 补 `minmax(0, 1fr)`
+  恢复省略号并将「新建对话」降噪为白底卡片按钮；`.chat-header` 去冗余 eyebrow 改为居中 820px
+  内层左对齐、移除 `.chat-context` 的 `max-width: 55%` 修复 `CodeBu…` 误截断；对话区铺纯色底
+  遮蔽网格并将页眉/消息流/单框输入卡收束到同一 820px 中轴；工具栏统一轻量 chip 风格、将切换区
+  改为「当前 Agent」+ 当前选中 Agent（图标+名称+下拉切换），流式期间「停止」原位替代「发送」；
+  起始页移除「试试这些指令」示例区块，仅保留问候、Agent 选择、输入框与工作目录/交接区。
+- 2026-12-02 ACP 稳定续接与回收保护：`acp.py` 的 `load_session` 以入参 `acp_session_id` 作为
+  `_adopt_session` 兜底（解决 CodeBuddy/Kimi 等遵循 ACP 规范不在 `session/load` 响应里回传
+  `sessionId` 导致 `client.session_id=None` 进而误触发 `session/new` 失忆的问题）；`chat.py`
+  的 `_reap_idle_clients` 跳过仍有活跃回合的线程并在流式更新/审批事件中刷新 `_touch_acp()`，
+  防止 10 分钟空闲回收误杀长任务；若底层会话真失效重建，自动将已有 `chat_messages` 物化为
+  `thread-history.md` 注入新会话，避免失忆退回最初交接起点。
+- 2026-12-02 回合过程持久化与按时间交错渲染：`chat_messages` 新增 `blocks_json` 列，
+  `_TurnBase._record_block` 按真实顺序记录 `thought` / `tool`（按 `toolCallId` 原地更新最终
+  状态）/ `text`；前端流式（`stream.blocks`）与历史（`blocks_json`，旧消息自动从 `thinking`
+  + `text` 合成）共用同一渲染管线，将相邻思考与工具调用折叠为紧凑可展开的 `.chat-process`
+  过程块，与正文结论按时间穿插展示，切线程和聊完刷新不再丢失工具历史。
+- 2026-12-02 项目记忆目录改为隐藏目录 `.session-trail/`：`project_memory.py` 新建统一写
+  `<workdir>/.session-trail/`，通过 `resolve_memory_dir` 平滑兼容读取/沿用已有旧项目中的
+  `session-trail/` 目录，避免同一项目并存两套目录；本仓库已同步迁移至 `.session-trail/` 并更新
+  `AGENTS.md`/`CLAUDE.md`/`KIMI.md`。

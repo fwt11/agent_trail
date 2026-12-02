@@ -117,16 +117,61 @@ class _TurnBase:
         self.finished_at: float | None = None
         self.assistant_text: list[str] = []
         self.thought_text: list[str] = []
+        # 按时间顺序记录的完整过程块（thought / tool / text），回合结束随消息落库
+        self.blocks: list[dict] = []
         self._cancel = threading.Event()
 
     @property
     def is_finished(self) -> bool:
         return self.finished_at is not None
 
+    def _record_block(self, event: dict) -> None:
+        kind = event.get("type")
+        if kind == "thought" and event.get("text"):
+            chunk = str(event["text"])
+            self.thought_text.append(chunk)
+            if self.blocks and self.blocks[-1].get("type") == "thought":
+                self.blocks[-1]["text"] += chunk
+            else:
+                self.blocks.append({"type": "thought", "text": chunk})
+        elif kind == "tool" and isinstance(event.get("tool"), dict):
+            tool = event["tool"]
+            call_id = str(tool.get("toolCallId") or "")
+            existing = None
+            if call_id:
+                for blk in self.blocks:
+                    if blk.get("type") == "tool" and blk.get("toolCallId") == call_id:
+                        existing = blk
+                        break
+            if existing is not None:
+                if tool.get("title"):
+                    existing["title"] = str(tool["title"])
+                if tool.get("kind"):
+                    existing["kind"] = str(tool["kind"])
+                if tool.get("status"):
+                    existing["status"] = str(tool["status"])
+            else:
+                self.blocks.append({
+                    "type": "tool",
+                    "toolCallId": call_id,
+                    "title": str(tool.get("title") or ""),
+                    "kind": str(tool.get("kind") or ""),
+                    "status": str(tool.get("status") or "pending"),
+                })
+        elif kind == "text" and event.get("text"):
+            chunk = str(event["text"])
+            if self.blocks and self.blocks[-1].get("type") == "text":
+                if event.get("replace"):
+                    self.blocks[-1]["text"] = chunk
+                elif event.get("delta"):
+                    self.blocks[-1]["text"] += chunk
+                else:
+                    self.blocks[-1]["text"] += "\n\n" + chunk
+            else:
+                self.blocks.append({"type": "text", "text": chunk})
+
     def _emit(self, event: dict) -> None:
-        if event.get("type") == "thought" and event.get("text"):
-            # 思考过程随事件流累积，回合收束时随助手消息落库（历史可见）
-            self.thought_text.append(str(event["text"]))
+        self._record_block(event)
         with self.condition:
             self.events.append(event)
             self.condition.notify_all()
@@ -988,31 +1033,70 @@ class ChatManager:
         with self._acp_lock:
             self._acp_clients.pop(thread_id, None)
 
+    def _materialize_thread_history(self, thread_id: str, *, exclude_last: bool = False) -> dict | None:
+        """把线程已有对话物化为 thread-history.md 附件，供换 Agent 或会话失效重建时恢复上下文。"""
+        messages = self.store.thread_messages(thread_id)
+        if exclude_last and messages:
+            messages = messages[:-1]
+        history = [
+            {"role": m.role, "text": m.text, "timestamp": m.created_at}
+            for m in messages
+            if (m.text or "").strip()
+        ]
+        if not history:
+            return None
+        try:
+            from .handoff import _format_transcript
+
+            uploads = (self.uploads_dir or Path.home() / ".session-trail" / "chat_uploads") / thread_id
+            uploads.mkdir(parents=True, exist_ok=True)
+            path = uploads / "thread-history.md"
+            path.write_text(_format_transcript(history), encoding="utf-8")
+            return {
+                "kind": "upload",
+                "name": "thread-history.md",
+                "path": str(path),
+                "mime": "text/markdown",
+            }
+        except OSError:
+            return None
+
+    def _reap_idle_clients(self, now: float | None = None) -> list[str]:
+        """关闭空闲超时的 ACP 子进程；绝不回收仍有进行中回合的线程。"""
+        current = time.monotonic() if now is None else now
+        with self._lock:
+            busy_threads = {
+                turn.thread_id
+                for turn in self._turns.values()
+                if turn.finished_at is None and turn.thread_id
+            }
+        with self._acp_lock:
+            expired = [
+                thread_id
+                for thread_id, (client, last_used) in self._acp_clients.items()
+                if thread_id not in busy_threads and current - last_used > ACP_IDLE_SECONDS
+            ]
+            pending_expired = [
+                source
+                for source, (client, last_used) in self._pending_sessions.items()
+                if current - last_used > ACP_IDLE_SECONDS
+            ]
+        for thread_id in expired:
+            with self._acp_lock:
+                entry = self._acp_clients.pop(thread_id, None)
+            if entry is not None:
+                entry[0].close()
+        for source in pending_expired:
+            with self._acp_lock:
+                entry = self._pending_sessions.pop(source, None)
+            if entry is not None:
+                entry[0].close()
+        return expired
+
     def _reap_loop(self) -> None:
         while True:
             time.sleep(ACP_REAP_INTERVAL)
-            now = time.monotonic()
-            with self._acp_lock:
-                expired = [
-                    thread_id
-                    for thread_id, (client, last_used) in self._acp_clients.items()
-                    if now - last_used > ACP_IDLE_SECONDS
-                ]
-                pending_expired = [
-                    source
-                    for source, (client, last_used) in self._pending_sessions.items()
-                    if now - last_used > ACP_IDLE_SECONDS
-                ]
-            for thread_id in expired:
-                with self._acp_lock:
-                    entry = self._acp_clients.pop(thread_id, None)
-                if entry is not None:
-                    entry[0].close()
-            for source in pending_expired:
-                with self._acp_lock:
-                    entry = self._pending_sessions.pop(source, None)
-                if entry is not None:
-                    entry[0].close()
+            self._reap_idle_clients()
 
     def close_all(self) -> None:
         with self._acp_lock:
@@ -1033,6 +1117,7 @@ class ChatManager:
         return None
 
     def _handle_acp_update(self, thread_id: str, update: dict) -> None:
+        self._touch_acp(thread_id)
         turn = self._active_turn_for(thread_id)
         if turn is None:
             return
@@ -1064,6 +1149,7 @@ class ChatManager:
 
     def _handle_acp_permission(self, thread_id: str, params: dict) -> dict:
         """ACP 权限请求：登记待审批项并阻塞等待 UI 决策。"""
+        self._touch_acp(thread_id)
         options = params.get("options") or []
         tool_call = params.get("toolCall") or {}
         approval_id = uuid.uuid4().hex
@@ -1107,11 +1193,13 @@ class _AcpTurn(_TurnBase, threading.Thread):
         threading.Thread.__init__(self, name="session-trail-acp", daemon=True)
         _TurnBase.__init__(self)
         self.manager = manager
+        self.thread_id = thread.id
         self.thread = thread
         self.prompt = prompt
         self.backend = backend
         self.acp_command = acp_command
-        self.content_blocks = _content_blocks(prompt, attachments or [])
+        self.attachments = list(attachments or [])
+        self.content_blocks = _content_blocks(prompt, self.attachments)
 
     def request_cancel(self) -> None:
         self._cancel.set()
@@ -1146,12 +1234,32 @@ class _AcpTurn(_TurnBase, threading.Thread):
 
         _apply_config(client)
         resumed_ref = self.thread.acp_session_id
+
+        def _blocks_with_recovery() -> list[dict]:
+            """原生会话真失效而新开空白会话时，把本线程已有对话作为 thread-history.md 注入。"""
+            hist_att = self.manager._materialize_thread_history(self.thread.id, exclude_last=True)
+            if hist_att is None:
+                return self.content_blocks
+            atts = list(self.attachments)
+            if not any(item.get("path") == hist_att["path"] for item in atts):
+                atts.append(hist_att)
+            recovered_prompt = (
+                "（系统提示：原底层会话已断开并新建会话。请先阅读附件 thread-history.md "
+                "了解此前已进行的对话进展，再回答用户下面这条追问，不要从头重复已完成的工作。）\n\n"
+                f"{self.prompt}"
+            )
+            return _content_blocks(recovered_prompt, atts)
+
+        send_blocks = (
+            _blocks_with_recovery()
+            if resumed_ref and client.session_id and client.session_id != resumed_ref
+            else self.content_blocks
+        )
         try:
-            stop_reason = client.prompt_blocks(self.content_blocks)
+            stop_reason = client.prompt_blocks(send_blocks)
         except AcpError as error:
-            # 会话引用失效（agent 升级清空会话存储、会话过期等）时可能静默
-            # load 成功却在 prompt 才报 "session not established"（kimi 2.9
-            # 升级实测）：丢引用新开会话重试一次，线程自动恢复。
+            # 会话引用失效（agent 升级清空会话存储、会话过期等）时可能 load 后
+            # 在 prompt 才报错：丢引用新开会话重试一次，并注入本线程已有历史。
             if not resumed_ref or self._cancel.is_set():
                 self._emit({"type": "error", "text": str(error)})
                 return
@@ -1167,15 +1275,16 @@ class _AcpTurn(_TurnBase, threading.Thread):
                 client = self.manager._ensure_acp_client(self.thread, self.acp_command)
                 self.manager._touch_acp(self.thread.id)
                 _apply_config(client)
-                stop_reason = client.prompt_blocks(self.content_blocks)
+                stop_reason = client.prompt_blocks(_blocks_with_recovery())
             except AcpError as retry_error:
                 self._emit({"type": "error", "text": str(retry_error)})
                 return
         text = "".join(self.assistant_text)
         thinking = "".join(self.thought_text)
-        if text.strip() or thinking.strip():
+        if text.strip() or thinking.strip() or self.blocks:
             self.manager.store.append_chat_message(
-                self.thread.id, "assistant", text, utc_now(), thinking=thinking,
+                self.thread.id, "assistant", text, utc_now(),
+                thinking=thinking, blocks=self.blocks or None,
             )
         if client.session_id and client.session_id != self.thread.acp_session_id:
             self.manager.store.set_thread_acp_session(self.thread.id, client.session_id)
@@ -1345,6 +1454,7 @@ class _ChatTask(_TurnBase, threading.Thread):
             self._persist_assistant(
                 "\n\n".join(part for part in assistant_parts if part),
                 thinking="".join(self.thought_text),
+                blocks=self.blocks or None,
             )
         self._emit({"type": "done", "session_ref": session_ref, "cancelled": self._cancel.is_set()})
 
@@ -1370,7 +1480,7 @@ class _ChatTask(_TurnBase, threading.Thread):
                 pass
             return None
 
-    def _persist_assistant(self, text: str, thinking: str = "") -> None:
+    def _persist_assistant(self, text: str, thinking: str = "", blocks: list[dict] | None = None) -> None:
         self.manager.store.append_chat_message(
-            self.thread.id, "assistant", text, utc_now(), thinking=thinking,
+            self.thread.id, "assistant", text, utc_now(), thinking=thinking, blocks=blocks,
         )

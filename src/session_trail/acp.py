@@ -156,15 +156,25 @@ class AcpClient:
             {"sessionId": acp_session_id, "cwd": cwd, "mcpServers": []},
             timeout=SESSION_TIMEOUT,
         )
-        return self._adopt_session(response, "session/load")
+        # 按 ACP 规范，session/load 的入参已含 sessionId，不少 agent（CodeBuddy、
+        # Kimi 2.9+ 等）响应体只回 models/modes/configOptions 而不再重复 sessionId；
+        # 必须以 acp_session_id 兜底，否则 client.session_id 留空会导致后续 prompt 报
+        # "session not established" 并误触发 session/new 丢上下文。
+        return self._adopt_session(response, "session/load", fallback_session_id=acp_session_id)
 
-    def _adopt_session(self, response: dict | None, label: str) -> dict:
+    def _adopt_session(
+        self,
+        response: dict | None,
+        label: str,
+        *,
+        fallback_session_id: str | None = None,
+    ) -> dict:
         if response is None:
             raise AcpError(f"{label} timed out")
         if response.get("error") is not None:
             raise AcpError(f"{label} failed: {json.dumps(response['error'], ensure_ascii=False)[:200]}")
         result = response.get("result") or {}
-        self.session_id = result.get("sessionId") or self.session_id
+        self.session_id = result.get("sessionId") or fallback_session_id or self.session_id
         self.config_options = list(result.get("configOptions") or [])
         self.modes = result.get("modes")
         # 旧版规范：agent 用 modes 表达权限模式而没有 configOptions——
