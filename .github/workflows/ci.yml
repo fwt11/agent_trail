@@ -525,7 +525,9 @@ jobs:
           print("attachment checks OK")
 
           # 9) PyPI 检查与升级计划（不外呼：仅比较/缓存/环境检测）
+          import session_trail as _pkg
           from session_trail import update as _upd
+          assert _pkg.__version__ == _upd.current_version() and _pkg.__version__ != "0.1.0", _pkg.__version__
           assert _upd._version_tuple("0.10.0") > _upd._version_tuple("0.9.9")
           assert _upd._version_tuple("0.6.0rc1") >= _upd._version_tuple("0.6.0")
           assert _upd.has_update("0.4.0", "0.6.0") and not _upd.has_update("0.6.0", "0.3.3")

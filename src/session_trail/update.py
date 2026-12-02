@@ -38,6 +38,11 @@ def no_update_check() -> bool:
 
 
 def current_version() -> str | None:
+    from . import _read_source_version
+
+    source_version = _read_source_version()
+    if source_version:
+        return source_version
     try:
         return importlib.metadata.version(PACKAGE)
     except importlib.metadata.PackageNotFoundError:
