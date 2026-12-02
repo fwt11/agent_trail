@@ -30,4 +30,5 @@
 - 2026-12-02：v0.9.6 发布（对话界面整理与 5 处错位修复 + ACP 10 分钟断线/续接失忆修复 + 工具调用持久化与时间交错渲染 + 项目记忆目录迁至隐藏 `.session-trail/`）。
 - 2026-12-03：v0.9.7 发布（ACP 审核 5 项加固：屏蔽 `session/load` 历史回放污染、禁止预建空白会话劫持旧线程、`resumed_fallback` 跨 `thread_config()` 兜底、`app.js` `done` 补 `if (displayed)` 守卫、重试清半截缓冲与审批后 `_touch_acp`）。
 - 2026-12-03：v0.9.8 发布（深度审核 7 项加固：回滚删除上下文重建与去重气泡、系统种子与用户附件分离消除滚雪球、ACP 同线程建连锁+异步审批+取消唤醒、并发限流与重入防护、`[compaction-point]` 去重隐藏、`/api/chat/file` `is_relative_to`、前端流式 `response.ok`/优雅停止/尾块增量更新）。
+- 2026-12-03：v0.9.9 发布（`session_trail.__version__` 与 `update.current_version()` 统一改为以 `pyproject.toml` / 包元数据为单一真相源，消除硬编码 `0.1.0` 滞后）。
 - 等待新的产品反馈。
