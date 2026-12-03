@@ -134,6 +134,15 @@ jobs:
               return ActivitySession(source=source, session_id=sid, workdir=str(Path.cwd()),
                                      updated_at=updated, source_locator=locator)
 
+          # 失败自报：把 traceback 发成 workflow 注解（匿名可读，失败行即可定位）
+          import traceback as _tbf
+
+          def _announce_failure(kind, value, frames):
+              text = "".join(_tbf.format_exception(kind, value, frames))[-1800:]
+              print("::error::" + text.replace("\n", "%0A"), flush=True)
+
+          sys.excepthook = _announce_failure
+
           # 0) 全脚本持久 stub：runner 上没有真实 agent CLI，而 blocks_json /
           #    回滚删除段的 create_thread 只需可执行文件存在性（不真的跑 agent）。
           #    行为敏感的段落（5/7/9/10）各有更聪明的 stub，且它们的 PATH 前置

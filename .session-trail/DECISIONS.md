@@ -88,3 +88,10 @@
   提示并入本回合 prompt（覆盖换 Agent / 起始页 handoff / 会话视图三处，同时不再受“只取首尾种子”漏
   掉中间提示语的限制）。落库仍是用户原话，仅发往 agent 的 prompt 增补。假 ACP agent 端到端验证：
   修复后提示语+路径+resource_link 三样齐达；反向对照撤掉修复后同场景复现“agent 只看到‘继续’”。
+- 2026-12-03 CI workbench 步骤长期红（11-29 起全部失败、发布不受影响因此未被发现）根因：Actions
+  runner 无真实 agent CLI，blocks_json / 回滚删除段的 `create_thread("codex")` 只需可执行文件存在
+  （不跑 agent），但 `resolve_executable` 找不到即抛 executable not found；本机有 mise 装的 codex
+  才一直本地全绿。修复：workbench 脚本开头建进程级持久 stub 目录，为所有 CHAT_BACKENDS 可执行名
+  放 no-op 桩并前置 PATH；行为敏感段落（5/7/9/10）各自更聪明的 stub PATH 更靠前按序遮蔽。诊断手段：
+  docker python:3.10-slim / 3.13-slim 精确复现 runner 失败与修复（GitHub 注解行号是“步骤尾行-88”
+  的固定锚点，不携带失败行；匿名拿不到 Actions 日志正文）。
