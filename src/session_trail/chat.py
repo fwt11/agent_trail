@@ -39,6 +39,9 @@ DEFAULT_MAX_PROMPT_CHARS = 8000
 TITLE_MAX_CHARS = 60
 # 系统自动注入的上下文附件文件名（与用户本轮上传/拖入附件区分，不滚雪球写进后续用户消息）
 SYSTEM_SEED_NAMES = frozenset({"handoff.md", "transcript.md", "overlay-context.md", "thread-history.md"})
+# 系统交接提示（起始页 handoff / 会话视图 / 换 Agent 三处 builder 生成）的
+# 共同标记：这类提示只落库展示、不单独发模型，start_turn 并入 prompt 时靠它识别。
+HANDOFF_NOTE_MARK = "请先阅读附件"
 # 已结束任务在注册表里保留一段时间：SSE 晚到也能重放（断线重连同理）。
 TASK_RETENTION_SECONDS = 900.0
 TASK_RETENTION_MAX = 64
@@ -78,6 +81,12 @@ def _content_blocks(prompt: str, attachments: list[dict]) -> list[dict]:
     已由 server 落盘）——agent 用自己的读取工具打开，服务器不复制图片。
     """
     blocks: list[dict] = [{"type": "text", "text": prompt}]
+    if attachments:
+        # resource_link 并非所有 ACP agent 都支持（最小实现会静默丢弃非文本
+        # 块，模型便只知道用户一句话、无处找附件）：与 one-shot 通道的
+        # 「[附件文件]」惯例一致，把本机绝对路径再以纯文本块给一份。
+        lines = "\n".join(f"- {att['path']}" for att in attachments)
+        blocks.append({"type": "text", "text": f"[附件文件]\n{lines}"})
     for att in attachments:
         uri = Path(att["path"]).resolve().as_uri()
         blocks.append({
@@ -881,12 +890,20 @@ class ChatManager:
             #   时，把系统种子附件（handoff.md / transcript.md / overlay-context.md /
             #   thread-history.md）并入发给 Agent 的 prompt_attachments。
             prompt_attachments: list[dict] = list(user_attachments)
+            handoff_notes: list[str] = []
             if not thread.acp_session_id and not thread.session_ref:
                 existing = self.store.thread_messages(thread_id)
                 seed_msgs = [
                     m for m in existing
                     if m.role == "user" and any(a.get("name") in SYSTEM_SEED_NAMES for a in (m.attachments or []))
                 ]
+                # 交接提示语（“你刚接手本线程…请先阅读附件 thread-history.md…”）
+                # 此前只落库、不随回合发出：agent 实际只收到用户的下一句话
+                # （如“继续”），便以为对话从零开始、也不去找历史附件——用户
+                # 实测复现过换 Agent 后失忆。这里把全部提示语并入本回合 prompt。
+                for seed in seed_msgs:
+                    if HANDOFF_NOTE_MARK in seed.text and seed.text not in handoff_notes:
+                        handoff_notes.append(seed.text)
                 picked_seeds = []
                 if seed_msgs:
                     picked_seeds.append(seed_msgs[0])
@@ -925,22 +942,24 @@ class ChatManager:
                 # 首条消息自动命名线程（AionUI 式体验）。
                 title = prompt.replace("\n", " ")[:TITLE_MAX_CHARS].strip() or "New chat"
                 self.store.rename_thread(thread.id, title, utc_now())
+            # 提示语只增补发往 agent 的 prompt，落库仍是用户原话。
+            agent_prompt = "\n".join(handoff_notes) + f"\n\n{prompt}" if handoff_notes else prompt
             if backend.acp_command is not None or backend.acp_command_builder is not None:
                 acp_command = backend.resolve_acp_command()
                 if acp_command is not None:
                     turn: _TurnBase = _AcpTurn(
-                        manager=self, thread=thread, prompt=prompt, backend=backend,
+                        manager=self, thread=thread, prompt=agent_prompt, backend=backend,
                         acp_command=acp_command, attachments=prompt_attachments,
                     )
                 else:
                     # ACP 依赖（如 npx 适配器）不可用：回退 one-shot。
                     turn = _ChatTask(
-                        manager=self, thread=thread, prompt=prompt, backend=backend,
+                        manager=self, thread=thread, prompt=agent_prompt, backend=backend,
                         executable=executable, attachments=prompt_attachments,
                     )
             else:
                 turn = _ChatTask(
-                    manager=self, thread=thread, prompt=prompt, backend=backend,
+                    manager=self, thread=thread, prompt=agent_prompt, backend=backend,
                     executable=executable, attachments=prompt_attachments,
                 )
             with self._lock:

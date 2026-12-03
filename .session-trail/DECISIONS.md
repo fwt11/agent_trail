@@ -79,3 +79,12 @@
   6. `/api/chat/file` 改用 `Path.is_relative_to()` 封堵同前缀兄弟目录与符号链接绕过；
   7. 前端 `consumeTaskStream` 校验 `response.ok`、`stopChat` 等待自然收束（4s 兜底 abort）、
      流式改尾块增量更新保留前序 DOM 节点与文本选中。
+- 2026-12-03 换 Agent 交接失忆修复（外部用户实测：新 agent 回“这是对话的开始，没有之前的上下文”
+  后到处找记忆文件）：两个叠加缺口——①交接提示语（“你刚接手本线程…请先阅读附件 thread-history.md…”）
+  只落库不发模型，agent 实际只收到用户下一句话（如“继续”）；②附件路径只在 `resource_link` 块里，
+  最小实现的 ACP agent 会静默丢弃非文本块，模型无从得知文件在哪。修复：`_content_blocks` 有附件时
+  追加纯文本 `[附件文件]` 绝对路径块（对齐 one-shot 通道既有惯例；支持 resource_link 的 agent 只多
+  读一次，无碍）；`start_turn` 种子并入时按 `HANDOFF_NOTE_MARK`（“请先阅读附件”）识别全部系统交接
+  提示并入本回合 prompt（覆盖换 Agent / 起始页 handoff / 会话视图三处，同时不再受“只取首尾种子”漏
+  掉中间提示语的限制）。落库仍是用户原话，仅发往 agent 的 prompt 增补。假 ACP agent 端到端验证：
+  修复后提示语+路径+resource_link 三样齐达；反向对照撤掉修复后同场景复现“agent 只看到‘继续’”。
