@@ -94,4 +94,15 @@
   才一直本地全绿。修复：workbench 脚本开头建进程级持久 stub 目录，为所有 CHAT_BACKENDS 可执行名
   放 no-op 桩并前置 PATH；行为敏感段落（5/7/9/10）各自更聪明的 stub PATH 更靠前按序遮蔽。诊断手段：
   docker python:3.10-slim / 3.13-slim 精确复现 runner 失败与修复（GitHub 注解行号是“步骤尾行-88”
-  的固定锚点，不携带失败行；匿名拿不到 Actions 日志正文）。
+  的固定锚点，不携带失败行；匿名拿不到 Actions 日志正文）。补发 stub 后 runner 仍红，给 workbench
+  脚本加 `sys.excepthook` 把 traceback 以 `::error::` 工作流命令发成注解才拿到真失败：全局 stub 让
+  `which("codex")` 为真而 runner 自带 npx，codex builder 转投 `npx -y @agentclientprotocol/codex-acp`
+  桥，第 5 段（one-shot 桩回包测试）在 session/new 收到 codex 未登录的 Authentication required——
+  该段显式 `acp_command_builder=None` 钉死 one-shot（假 npx 注入容器模拟验证）。教训：stub 桩会改变
+  `shutil.which` 的可用性判定，给“存在性检查”放桩时必须排查所有以 `which` 该名字为开关的分支。
+- 2026-12-03 诊断通道沉淀：workbench 失败时 `sys.excepthook` 把 traceback 写入仓库目录
+  `_ci_failure.log`，failure 门控步骤推到 `ci-debug-log` 分支（需 `permissions: contents: write`），
+  纯 git 协议读取、不占 API 配额（共享出口 IP 的匿名 API 配额长期耗尽）；Windows 侧补齐可移植性：
+  section-8 断言用 tempfile 路径 + `Path.as_uri()` 对齐、handoff 段回合测试挪进 posix 守卫、持有
+  SQLite 的 with 块加 `ignore_cleanup_errors=True`（Windows 删打开中的文件会掩盖真实错误）。全矩阵
+  （ubuntu 3.10/3.13 + windows 3.13 + macos 3.13）首次全绿于 019fc05。

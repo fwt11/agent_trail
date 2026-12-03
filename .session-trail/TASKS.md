@@ -18,4 +18,5 @@
 - [x] P0/P1/P2 深度审核 7 项全修：回滚删除重建上下文与去重气泡、系统种子与用户附件分离消除滚雪球、ACP 同线程建连锁+异步审批+取消唤醒审批、并发限流与重入保护、`[compaction-point]` 去重与隐藏、`/api/chat/file` `is_relative_to` 校验、前端流式 `response.ok`/优雅停止/尾块增量 DOM 更新（2026-12-03，随 v0.9.8 发布）
 - [x] 修复 `session_trail.__version__` 硬编码 `0.1.0`：与 `update.current_version()` 统一从 `pyproject.toml` / `importlib.metadata` 解析（2026-12-03，随 v0.9.9 发布）
 - [x] 换 Agent 后新 agent 失忆（外部用户截图报告）：交接提示语只落库不发模型 + 附件路径只在 resource_link 被 minimal ACP agent 丢弃——`_content_blocks` 补 `[附件文件]` 路径文本块、`start_turn` 并入全部交接提示语（2026-12-03，随 v0.9.10 发布）
+- [x] CI workbench 长期红修复（11-29 起 runner 上全败、无人察觉）：断言随 v0.9.10 块布局更新 + 换 Agent 交接回归段 + 全局 CLI stub + codex 段钉死 one-shot（runner 的 npx 让 codex builder 走真 ACP 桥）+ Windows 可移植性（section-8 路径、handoff 回合守卫、temp 清理容错）+ 失败日志推送通道；2026-12-03 全矩阵（ubuntu 3.10/3.13、windows、macos）首次全绿（019fc05）
 - [ ] 处理源会话遗留的 6 条待办（详见交接简报）（来自 zcode 交接）

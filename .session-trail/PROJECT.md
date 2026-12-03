@@ -32,4 +32,5 @@
 - 2026-12-03：v0.9.8 发布（深度审核 7 项加固：回滚删除上下文重建与去重气泡、系统种子与用户附件分离消除滚雪球、ACP 同线程建连锁+异步审批+取消唤醒、并发限流与重入防护、`[compaction-point]` 去重隐藏、`/api/chat/file` `is_relative_to`、前端流式 `response.ok`/优雅停止/尾块增量更新）。
 - 2026-12-03：v0.9.9 发布（`session_trail.__version__` 与 `update.current_version()` 统一改为以 `pyproject.toml` / 包元数据为单一真相源，消除硬编码 `0.1.0` 滞后）。
 - 2026-12-03：v0.9.10 发布（换 Agent 交接失忆修复：交接提示语并入发往 agent 的 prompt、附件路径以纯文本 `[附件文件]` 块随 resource_link 双通道下发，外部用户实测复现的失忆问题）。
+- 2026-12-03：CI 全矩阵首次全绿（11-29 起 20+ 次全败→修复：CLI stub + codex one-shot 钉死 + Windows 可移植性 + 失败日志分支通道），Linux 的 workbench 段新增换 Agent 交接回归断言。
 - 等待新的产品反馈。
