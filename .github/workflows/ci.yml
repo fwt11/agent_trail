@@ -561,12 +561,13 @@ jobs:
 
           # 8) 附件：路径文本块（text-only ACP agent 兜底）+ resource_link 构建 + 上传落盘 + 回显防穿越
           from session_trail.chat import _content_blocks, save_upload
-          blocks = _content_blocks("看图", [{"kind": "path", "name": "a.png", "path": "/tmp/a.png", "mime": "image/png"}])
+          _att = str(Path(tempfile.gettempdir()) / "st_a.png")
+          blocks = _content_blocks("看图", [{"kind": "path", "name": "a.png", "path": _att, "mime": "image/png"}])
           assert blocks[0] == {"type": "text", "text": "看图"}
           # v0.9.10：附件绝对路径必须同时以纯文本块下发（最小实现 ACP agent
           # 会静默丢弃 resource_link，模型只知用户一句话、无处找附件）
-          assert blocks[1]["type"] == "text" and "[附件文件]" in blocks[1]["text"] and "/tmp/a.png" in blocks[1]["text"]
-          assert blocks[2]["type"] == "resource_link" and blocks[2]["uri"] == "file:///tmp/a.png"
+          assert blocks[1]["type"] == "text" and "[附件文件]" in blocks[1]["text"] and _att in blocks[1]["text"]
+          assert blocks[2]["type"] == "resource_link" and blocks[2]["uri"] == Path(_att).resolve().as_uri()
           assert len(_content_blocks("纯文本", [])) == 1
           with tempfile.TemporaryDirectory() as tmp:
               uploads = Path(tmp) / "chat_uploads"
@@ -751,7 +752,8 @@ jobs:
               fake.chmod(0o755)
               added = augment_process_path(extra_dirs=(str(fake_bin),))
               assert str(fake_bin) in added, added
-              assert shutil.which("fakecli") is not None
+              if os.name == "posix":  # Windows 的 which 需 PATHEXT 扩展名，无扩展名桩不可执行
+                  assert shutil.which("fakecli") is not None
               assert augment_process_path(extra_dirs=(str(fake_bin),)) == []  # 幂等
 
           # 10) 会话交接：素材组装 + 派生线程 + 种子附件
@@ -996,9 +998,11 @@ jobs:
               store.close()
           print("handoff checks OK")
 
-          # 11) 技能：扫描/安装/移除（fake HOME）
+          # 11) 技能：扫描/安装/移除（fake HOME）——symlink 安装机制与
+          #     npx skills 生态一致，Windows 未验证（无符号链接权限降级）
           from session_trail import skills as _skills
-          with tempfile.TemporaryDirectory() as tmp:
+          if os.name == "posix":
+            with tempfile.TemporaryDirectory() as tmp:
               home = Path(tmp)
               src = home / "hub" / "demo"
               src.mkdir(parents=True)
