@@ -134,6 +134,19 @@ jobs:
               return ActivitySession(source=source, session_id=sid, workdir=str(Path.cwd()),
                                      updated_at=updated, source_locator=locator)
 
+          # 0) 全脚本持久 stub：runner 上没有真实 agent CLI，而 blocks_json /
+          #    回滚删除段的 create_thread 只需可执行文件存在性（不真的跑 agent）。
+          #    行为敏感的段落（5/7/9/10）各有更聪明的 stub，且它们的 PATH 前置
+          #    在本目录之后，会按顺序遮住这里的空实现。
+          _stub_dir = Path(tempfile.gettempdir()) / f"wb-stubs-{os.getpid()}"
+          _stub_dir.mkdir(parents=True, exist_ok=True)
+          for _name in sorted({backend.executable for backend in CHAT_BACKENDS.values()}):
+              _sp = _stub_dir / _name
+              if not _sp.exists():
+                  _sp.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                  _sp.chmod(0o755)
+          os.environ["PATH"] = f"{_stub_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+
           # 1) kimi wire.jsonl 正文解析（含流式 content.part 回退路径）
           with tempfile.TemporaryDirectory() as tmp:
               sess_dir = Path(tmp) / "session_x"
