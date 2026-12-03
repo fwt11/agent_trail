@@ -416,10 +416,17 @@ jobs:
                       f"exec python3 \"{agent_file}\"\n",
                       encoding="utf-8")
                   stub.chmod(0o755)
+                  record_file = Path(tmp) / "prompts.jsonl"
+                  os.environ["FAKE_ACP_RECORD"] = str(record_file)
                   agent_file.write_text(
-                      "import json, sys\n"
+                      "import json, os, sys\n"
                       "def send(obj):\n"
                       "    sys.stdout.write(json.dumps(obj) + chr(10)); sys.stdout.flush()\n"
+                      "def record(params):\n"
+                      "    path = os.environ.get('FAKE_ACP_RECORD')\n"
+                      "    if path:\n"
+                      "        with open(path, 'a', encoding='utf-8') as fh:\n"
+                      "            fh.write(json.dumps({'sessionId': params.get('sessionId'), 'prompt': params.get('prompt')}, ensure_ascii=False) + chr(10))\n"
                       "state = {'thinking': 'max', 'turns': 0, 'decision': None}\n"
                       "for line in sys.stdin:\n"
                       "    msg = json.loads(line)\n"
@@ -434,6 +441,7 @@ jobs:
                       "        state[params['configId']] = params['value']\n"
                       "        send({'jsonrpc':'2.0','id':rid,'result':{}})\n"
                       "    elif method == 'session/prompt':\n"
+                      "        record(params)\n"
                       "        state['turns'] += 1\n"
                       "        if state['turns'] == 1:\n"
                       "            perm_options = [{'optionId': 'allow', 'name': 'allow', 'kind': 'allow_once'}, {'optionId': 'deny', 'name': 'deny', 'kind': 'reject_once'}]\n"
@@ -488,15 +496,51 @@ jobs:
                   assert turn2.is_finished
                   messages2 = store.thread_messages(thread.id)
                   assert messages2[-1].text == "第2轮 thinking=low decision=allow", messages2
+                  # 第三轮：换 Agent 交接（v0.9.10 回归）。关闭旧会话、物化
+                  # thread-history.md 并落库交接提示（复刻 set_thread_agent），
+                  # 用户只发一句“继续”——提示语与附件绝对路径必须随 prompt
+                  # 到达 agent（此前只落库不发模型 + 路径只在被 minimal ACP
+                  # agent 丢弃的 resource_link 里，导致“这是对话的开始”式失忆）。
+                  manager.close_all()
+                  store.set_thread_acp_session(thread.id, None)
+                  hist = Path(tmp) / "chat_uploads" / thread.id / "thread-history.md"
+                  hist.parent.mkdir(parents=True, exist_ok=True)
+                  hist.write_text("# 线程历史\n- 第1轮\n- 第2轮\n", encoding="utf-8")
+                  store.append_chat_message(
+                      thread.id, "user",
+                      "你刚接手本线程（此前由 codex 处理）。请先阅读附件 thread-history.md 了解此前对话，再继续。",
+                      datetime.now(timezone.utc).isoformat(),
+                      attachments=[{"kind": "upload", "name": "thread-history.md", "path": str(hist), "mime": "text/markdown"}])
+                  task_id3 = manager.start_turn(thread.id, "继续")
+                  turn3 = manager.subscribe(task_id3)
+                  deadline = time.time() + 3
+                  while time.time() < deadline and not manager.pending_approvals(thread.id):
+                      time.sleep(0.05)
+                  pending3 = manager.pending_approvals(thread.id)
+                  assert pending3 and manager.decide_approval(pending3[0]["id"], "allow"), pending3
+                  deadline = time.time() + 15
+                  while not turn3.is_finished and time.time() < deadline:
+                      time.sleep(0.05)
+                  assert turn3.is_finished, "handoff turn did not finish"
+                  prompts3 = [json.loads(line) for line in record_file.read_text(encoding="utf-8").splitlines()]
+                  blocks3 = prompts3[-1]["prompt"]
+                  texts3 = [b.get("text", "") for b in blocks3 if b.get("type") == "text"]
+                  assert any(t.endswith("继续") and "你刚接手本线程" in t for t in texts3), texts3
+                  assert any("[附件文件]" in t and str(hist) in t for t in texts3), texts3
+                  assert any(b.get("name") == "thread-history.md" for b in blocks3 if b.get("type") == "resource_link"), blocks3
                   manager.close_all()
                   store.close()
                   print("acp full-loop OK")
 
-          # 8) 附件：resource_link 构建 + 上传落盘 + 回显防穿越
+          # 8) 附件：路径文本块（text-only ACP agent 兜底）+ resource_link 构建 + 上传落盘 + 回显防穿越
           from session_trail.chat import _content_blocks, save_upload
           blocks = _content_blocks("看图", [{"kind": "path", "name": "a.png", "path": "/tmp/a.png", "mime": "image/png"}])
           assert blocks[0] == {"type": "text", "text": "看图"}
-          assert blocks[1]["type"] == "resource_link" and blocks[1]["uri"] == "file:///tmp/a.png"
+          # v0.9.10：附件绝对路径必须同时以纯文本块下发（最小实现 ACP agent
+          # 会静默丢弃 resource_link，模型只知用户一句话、无处找附件）
+          assert blocks[1]["type"] == "text" and "[附件文件]" in blocks[1]["text"] and "/tmp/a.png" in blocks[1]["text"]
+          assert blocks[2]["type"] == "resource_link" and blocks[2]["uri"] == "file:///tmp/a.png"
+          assert len(_content_blocks("纯文本", [])) == 1
           with tempfile.TemporaryDirectory() as tmp:
               uploads = Path(tmp) / "chat_uploads"
               saved = save_upload(uploads, "t1", "测试 图.png", b"\x89PNG-data")
