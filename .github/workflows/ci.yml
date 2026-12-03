@@ -140,6 +140,11 @@ jobs:
           def _announce_failure(kind, value, frames):
               text = "".join(_tbf.format_exception(kind, value, frames))[-1800:]
               print("::error::" + text.replace("\n", "%0A"), flush=True)
+              try:
+                  with open("_ci_failure.log", "w", encoding="utf-8") as _fh:
+                      _fh.write(text)
+              except OSError:
+                  pass
 
           sys.excepthook = _announce_failure
 
@@ -1131,6 +1136,17 @@ jobs:
               store.close()
           print("workbench unit checks OK on", sys.platform)
           PY
+      - name: Persist workbench traceback to ci-debug-log branch
+        if: failure()
+        shell: bash
+        run: |
+          test -f _ci_failure.log || exit 0
+          git config user.email "ci@example.invalid"
+          git config user.name "ci-log"
+          git checkout -B ci-debug-log
+          git add _ci_failure.log
+          git commit -m "workbench failure log ($RUNNER_OS py${{ matrix.python-version }})"
+          git push -f origin ci-debug-log
       - name: Smoke test in a fresh venv
         shell: bash
         run: |
