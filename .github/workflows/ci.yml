@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+# 默认令牌只读；workbench 失败时需要把 traceback 推到 ci-debug-log 分支
+permissions:
+  contents: write
+
 jobs:
   test:
     strategy:
