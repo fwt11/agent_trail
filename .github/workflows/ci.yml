@@ -382,13 +382,18 @@ jobs:
                       "echo '{\"type\":\"thread.started\",\"thread_id\":\"thr_stub\"}'\n"
                       "echo '{\"type\":\"item.completed\",\"item\":{\"item_type\":\"agent_message\",\"text\":\"stub reply\"}}'\n",
                       encoding="utf-8")
-                  stub.chmod(0o755)
-                  os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
-                  store = LocalStore(Path(tmp) / "i.sqlite")
-                  adapters = default_adapters(Path.home())
-                  ScanService(store, adapters).scan_all()
-                  manager = ChatManager(store, adapters, probe_configs=False)
-                  thread = manager.create_thread("codex", str(tmp), None)
+        stub.chmod(0o755)
+        os.environ["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+        # 本段测 one-shot 桩回包：全局 stub 让 which("codex") 为真，而 runner
+        # 自带 npx，codex builder 会转投 npx 桥的 ACP 路径——这里显式钉死
+        # one-shot，与“POSIX 用 stub 可执行文件”的段落意图一致。
+        from dataclasses import replace as _dc_replace
+        CHAT_BACKENDS["codex"] = _dc_replace(CHAT_BACKENDS["codex"], acp_command_builder=None)
+        store = LocalStore(Path(tmp) / "i.sqlite")
+        adapters = default_adapters(Path.home())
+        ScanService(store, adapters).scan_all()
+        manager = ChatManager(store, adapters, probe_configs=False)
+        thread = manager.create_thread("codex", str(tmp), None)
                   task_id = manager.start_turn(thread.id, "hello")
                   task = manager.subscribe(task_id)
                   deadline = time.time() + 10
