@@ -19,4 +19,7 @@
 - [x] 修复 `session_trail.__version__` 硬编码 `0.1.0`：与 `update.current_version()` 统一从 `pyproject.toml` / `importlib.metadata` 解析（2026-12-03，随 v0.9.9 发布）
 - [x] 换 Agent 后新 agent 失忆（外部用户截图报告）：交接提示语只落库不发模型 + 附件路径只在 resource_link 被 minimal ACP agent 丢弃——`_content_blocks` 补 `[附件文件]` 路径文本块、`start_turn` 并入全部交接提示语（2026-12-03，随 v0.9.10 发布）
 - [x] CI workbench 长期红修复（11-29 起 runner 上全败、无人察觉）：断言随 v0.9.10 块布局更新 + 换 Agent 交接回归段 + 全局 CLI stub + codex 段钉死 one-shot（runner 的 npx 让 codex builder 走真 ACP 桥）+ Windows 可移植性（section-8 路径、handoff 回合守卫、temp 清理容错）+ 失败日志推送通道；2026-12-03 全矩阵（ubuntu 3.10/3.13、windows、macos）首次全绿（019fc05）
+- [x] Rust + Tauri v2 桌面版 M1（`desktop/src-tauri/`）：内嵌 axum 后端 + 同构 SQLite/FTS5 + 9 个适配器 + notify watcher + skills/launcher/fs_list + zbus SNI 托盘 + 单实例/自启 + parity 脚本 + CI desktop job（2026-12-03，35 单测全绿，真机 743 会话全量对照通过）
+- [ ] Rust + Tauri v2 桌面版 M2：chat/ACP 客户端（多线程流式/审批/SSE 重放）、handoff/overlay、附件双通道与 Tauri 原生拖拽桥、quota 采集、版本更新检查
+- [ ] Rust + Tauri v2 桌面版 M3：deb/AppImage 打包、tauri-plugin-updater 签名发布、Windows/macOS 桌面验证
 - [ ] 处理源会话遗留的 6 条待办（详见交接简报）（来自 zcode 交接）

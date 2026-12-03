@@ -34,4 +34,5 @@
 - 2026-12-03：v0.9.10 发布（换 Agent 交接失忆修复：交接提示语并入发往 agent 的 prompt、附件路径以纯文本 `[附件文件]` 块随 resource_link 双通道下发，外部用户实测复现的失忆问题）。
 - 2026-12-03：CI 全矩阵首次全绿（11-29 起 20+ 次全败→修复：CLI stub + codex one-shot 钉死 + Windows 可移植性 + 失败日志分支通道），Linux 的 workbench 段新增换 Agent 交接回归断言。
 - 2026-12-03：v0.9.11 发布（CI 加固全部随版：回归断言、stub、可移植性、失败诊断通道；产品代码与 v0.9.10 一致）。
+- 2026-12-03：Rust + Tauri v2 桌面版 M1 在 `desktop/src-tauri/` 完成（含 9 适配器、同构 SQLite/FTS5、notify watcher、zbus SNI 托盘、单实例/自启、parity 对照脚本、CI desktop job；35 单测 0 警告全绿，真机 743 会话与 Python 版 100% 数量/字段对齐）。待用户验收并决定提交节奏；下一步 M2（聊天/ACP/交接）。
 - 等待新的产品反馈。

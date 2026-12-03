@@ -106,3 +106,15 @@
   section-8 断言用 tempfile 路径 + `Path.as_uri()` 对齐、handoff 段回合测试挪进 posix 守卫、持有
   SQLite 的 with 块加 `ignore_cleanup_errors=True`（Windows 删打开中的文件会掩盖真实错误）。全矩阵
   （ubuntu 3.10/3.13 + windows 3.13 + macos 3.13）首次全绿于 019fc05。
+- 2026-12-03 Rust + Tauri v2 桌面版架构决策（M1）：
+  1. 代码放本仓库 `desktop/src-tauri/` 子目录，与 Python 版共存；`build.rs` 每次构建从
+     `src/session_trail/static/` 同步前端到 `ui/`（单一事实源，前端零改动复用）；
+  2. 后端内嵌 axum 回环 HTTP 服务（`127.0.0.1` 随机端口 + 32 字节随机 key + Host/key/POST Origin
+     三层校验），Tauri 窗口加载 `http://127.0.0.1:{port}/?key=...&lang=...` 并配 `on_navigation`
+     回环守卫；`chat_enabled: false` 驱动前端自动隐藏聊天入口（M1 不含聊天，M2 承接 ACP/chat/handoff）；
+  3. 数据层复用 `~/.session-trail/index.sqlite` 与 Python 版完全同构的 SQLite schema（含 FTS5 +
+     墓碑 + 幂等迁移），两版可互换查看历史（不同时运行）；
+  4. Linux 托盘不用 Tauri 内置 libappindicator（Deepin 23 不渲染），改用 `zbus` 自写
+     `StatusNotifierItem` + `com.canonical.dbusmenu`（`tray_sni.rs`，保总线名注册、`AboutToShow`
+     dirty-flag、`LayoutUpdated` + `ItemsPropertiesUpdated` 双通道）；单实例走
+     `tauri-plugin-single-instance`，开机自启走 `tauri-plugin-autostart`。

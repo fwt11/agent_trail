@@ -1,0 +1,40 @@
+[package]
+name = "session-trail-desktop"
+version = "0.1.0"
+description = "Agent 足迹 — 跨 Agent 工作足迹时间线（Tauri 桌面版）"
+edition = "2021"
+rust-version = "1.77"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
+axum = "0.8"
+rand = "0.9"
+base64 = "0.22"
+dirs = "6"
+clap = { version = "4", features = ["derive"] }
+rust-embed = { version = "8" }
+thiserror = "2"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rusqlite = { version = "0.37", features = ["bundled", "serde_json"] }
+sha2 = "0.10"
+notify = "8"
+url = "2"
+form_urlencoded = "1"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

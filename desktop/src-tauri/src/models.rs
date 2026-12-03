@@ -1,0 +1,217 @@
+//! models.py 的 Rust 对应物：JSON 字段名与 Python `asdict()` 一一对应，
+//! 保证同形 API 输出（前端零改动）。
+
+use serde::{Deserialize, Serialize};
+
+/// models.ActivitySession
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActivitySession {
+    pub source: String,
+    pub session_id: String,
+    pub workdir: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub workdir_normalized: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default = "default_missing")]
+    pub title_source: String, // native | fallback | missing
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub additions: Option<i64>,
+    #[serde(default)]
+    pub deletions: Option<i64>,
+    #[serde(default)]
+    pub files_changed: Option<i64>,
+    #[serde(default)]
+    pub source_locator: String,
+    #[serde(default = "default_none_kind")]
+    pub resume_kind: String, // cli | deep_link | none
+    #[serde(default)]
+    pub resume_ref: Option<String>,
+    #[serde(default)]
+    pub source_missing: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default = "default_adapter_version")]
+    pub adapter_version: i64,
+    #[serde(default)]
+    pub source_fingerprint: String,
+    #[serde(default)]
+    pub last_scanned_at: String,
+}
+
+fn default_missing() -> String {
+    "missing".to_string()
+}
+fn default_none_kind() -> String {
+    "none".to_string()
+}
+fn default_adapter_version() -> i64 {
+    1
+}
+
+/// models.AdapterStatus
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdapterStatus {
+    pub source: String,
+    pub kind: String, // ok | unavailable | experimental | error | incompatible
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub record_count: u64,
+    #[serde(default)]
+    pub error_count: u64,
+    #[serde(default)]
+    pub last_scanned_at: Option<String>,
+}
+
+/// models.ConversationMessage
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationMessage {
+    pub role: String, // user | assistant | system | tool
+    pub text: String,
+    #[serde(default)]
+    pub timestamp: Option<String>,
+    #[serde(default = "default_text_kind")]
+    pub kind: String,
+}
+
+fn default_text_kind() -> String {
+    "text".to_string()
+}
+
+/// models.SearchHit
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub source: String,
+    pub session_id: String,
+    pub seq: i64,
+    pub role: String,
+    pub snippet: String,
+}
+
+/// models.ResumePlan
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResumePlan {
+    pub kind: String, // cli | deep_link | none
+    pub workdir: String,
+    #[serde(default)]
+    pub executable: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// models.ConversationContent
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConversationContent {
+    pub messages: Vec<ConversationMessage>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// models.SessionFilter
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SessionFilter {
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub until: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub workdir: Option<String>,
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default = "default_limit")]
+    pub limit: i64,
+    #[serde(default)]
+    pub offset: i64,
+}
+
+fn default_limit() -> i64 {
+    200
+}
+
+/// models._normalize_path：规范化工作目录（POSIX 语义；Windows 追加小写归一）。
+/// 对齐 os.path.normpath(os.path.expanduser(value)) 的可观察行为。
+pub fn normalize_path(value: &str) -> String {
+    let expanded = if value == "~" {
+        dirs::home_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| value.to_string())
+    } else if let Some(rest) = value.strip_prefix("~/") {
+        match dirs::home_dir() {
+            Some(home) => format!("{}/{}", home.to_string_lossy(), rest),
+            None => value.to_string(),
+        }
+    } else {
+        value.to_string()
+    };
+    let normalized = normpath_posix(&expanded);
+    #[cfg(windows)]
+    {
+        normalized = normalized.to_lowercase();
+    }
+    normalized
+}
+
+/// posixpath.normpath 的等价实现：折叠 `//`、去除 `.`、解析 `..`、去尾斜杠。
+/// 根相对路径（不以 / 开头）不去掉前导 `..`。
+fn normpath_posix(path: &str) -> String {
+    if path.is_empty() {
+        return ".".to_string();
+    }
+    let absolute = path.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for component in path.split('/') {
+        match component {
+            "" | "." => continue,
+            ".." => {
+                match parts.last() {
+                    Some(&"..") if !absolute => parts.push(".."),
+                    Some(_) => {
+                        parts.pop();
+                    }
+                    None if !absolute => parts.push(".."),
+                    None => {}
+                }
+            }
+            other => parts.push(other),
+        }
+    }
+    let joined = parts.join("/");
+    if absolute {
+        format!("/{joined}")
+    } else if joined.is_empty() {
+        ".".to_string()
+    } else {
+        joined
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normpath_matches_posix_semantics() {
+        assert_eq!(normpath_posix("/a/b/../c"), "/a/c");
+        assert_eq!(normpath_posix("/a//b///c/"), "/a/b/c");
+        assert_eq!(normpath_posix("./a/./b"), "a/b");
+        assert_eq!(normpath_posix("../a"), "../a");
+        assert_eq!(normpath_posix("/.."), "/");
+        assert_eq!(normpath_posix(""), ".");
+        assert_eq!(normpath_posix("."), ".");
+    }
+
+    #[test]
+    fn normalize_path_expands_home() {
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(normalize_path("~/work"), format!("{}/work", home.to_string_lossy()));
+        }
+    }
+}

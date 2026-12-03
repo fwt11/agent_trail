@@ -1,0 +1,5 @@
+# Rust 构建产物与生成的前端副本（build.rs 每次构建从 Python 版同步）
+/src-tauri/target/
+/src-tauri/target-v2/
+/src-tauri/ui/
+/src-tauri/gen/
