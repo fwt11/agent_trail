@@ -2,6 +2,7 @@
 //! 保证同形 API 输出（前端零改动）。
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// models.ActivitySession
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -111,6 +112,55 @@ pub struct ConversationContent {
     pub messages: Vec<ConversationMessage>,
     #[serde(default)]
     pub truncated: bool,
+}
+
+/// models.ChatThread
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatThread {
+    pub id: String,
+    pub source: String,
+    pub title: String,
+    pub workdir: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub session_ref: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub thinking: Option<String>,
+    #[serde(default)]
+    pub acp_session_id: Option<String>,
+    /// 通用配置选择（ACP configOptions 的 id→value）
+    #[serde(default)]
+    pub config: serde_json::Map<String, Value>,
+    /// 交接溯源："source:session_id" / "source:thread_id"
+    #[serde(default)]
+    pub parent_ref: Option<String>,
+    /// 会话视图（overlay）声明 JSON；"" 表示无视图
+    #[serde(default)]
+    pub overlay_ref: String,
+}
+
+/// models.ChatMessage
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessage {
+    pub id: i64,
+    pub thread_id: String,
+    pub role: String,
+    pub text: String,
+    pub created_at: String,
+    /// 附件清单：[{name, path, mime, kind}]（kind: image | file）
+    #[serde(default)]
+    pub attachments: Vec<Value>,
+    /// 思考过程原文
+    #[serde(default)]
+    pub thinking: String,
+    /// 按时间顺序交错的回合块：[{type: "thought"|"tool"|"text", ...}]
+    #[serde(default)]
+    pub blocks: Vec<Value>,
 }
 
 /// models.SessionFilter

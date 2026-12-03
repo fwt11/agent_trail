@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use chrono::{SecondsFormat, Utc};
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{params_from_iter, Connection};
+use serde_json::Value;
 
 use crate::models::{ActivitySession, ConversationMessage, SearchHit, SessionFilter};
 
@@ -585,6 +586,413 @@ impl Store {
             })
         })?;
         rows.collect()
+    }
+
+    // ---- 应用内聊天线程（chat.py / server 的持久化面） ----
+
+    const THREAD_COLUMNS: &'static str = "id, source, title, workdir, created_at, updated_at, \
+         session_ref, mode, model, thinking, acp_session_id, settings_json, parent_ref, overlay_ref";
+
+    fn thread_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::models::ChatThread> {
+        let settings_json: Option<String> = row.get(11)?;
+        let config: serde_json::Map<String, Value> = match &settings_json {
+            Some(raw) => serde_json::from_str(raw).unwrap_or_default(),
+            None => Default::default(),
+        };
+        Ok(crate::models::ChatThread {
+            id: row.get(0)?,
+            source: row.get(1)?,
+            title: row.get(2)?,
+            workdir: row.get(3)?,
+            created_at: row.get(4)?,
+            updated_at: row.get(5)?,
+            session_ref: row.get(6)?,
+            mode: row.get(7)?,
+            model: row.get(8)?,
+            thinking: row.get(9)?,
+            acp_session_id: row.get(10)?,
+            config,
+            parent_ref: row.get(12)?,
+            overlay_ref: row.get::<_, Option<String>>(13)?.unwrap_or_default(),
+        })
+    }
+
+    /// store.create_thread
+    pub fn create_thread(
+        &self,
+        thread: &crate::models::ChatThread,
+    ) -> Result<(), rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            "INSERT INTO chat_threads (id, source, title, workdir, created_at, updated_at, \
+             session_ref, mode, model, thinking, acp_session_id, settings_json, parent_ref, overlay_ref) \
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            params_from_iter([
+                SqlValue::from(thread.id.clone()),
+                SqlValue::from(thread.source.clone()),
+                SqlValue::from(thread.title.clone()),
+                SqlValue::from(thread.workdir.clone()),
+                SqlValue::from(thread.created_at.clone()),
+                SqlValue::from(thread.updated_at.clone()),
+                SqlValue::from(thread.session_ref.clone()),
+                SqlValue::from(thread.mode.clone()),
+                SqlValue::from(thread.model.clone()),
+                SqlValue::from(thread.thinking.clone()),
+                SqlValue::from(thread.acp_session_id.clone()),
+                SqlValue::from(if thread.config.is_empty() {
+                    None
+                } else {
+                    Some(serde_json::to_string(&thread.config).unwrap_or_default())
+                }),
+                SqlValue::from(thread.parent_ref.clone()),
+                SqlValue::from(if thread.overlay_ref.is_empty() {
+                    None
+                } else {
+                    Some(thread.overlay_ref.clone())
+                }),
+            ]),
+        )?;
+        Ok(())
+    }
+
+    /// store.list_threads
+    pub fn list_threads(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<crate::models::ChatThread>, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        let mut statement = connection.prepare(&format!(
+            "SELECT {} FROM chat_threads ORDER BY updated_at DESC LIMIT ?",
+            Self::THREAD_COLUMNS
+        ))?;
+        let rows = statement.query_map([limit], Self::thread_from_row)?;
+        rows.collect()
+    }
+
+    /// store.get_thread
+    pub fn get_thread(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<crate::models::ChatThread>, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        let mut statement = connection.prepare(&format!(
+            "SELECT {} FROM chat_threads WHERE id=?",
+            Self::THREAD_COLUMNS
+        ))?;
+        let mut rows = statement.query_map([thread_id], Self::thread_from_row)?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    /// store.append_chat_message；返回消息 id（cursor.lastrowid）。
+    pub fn append_chat_message(
+        &self,
+        thread_id: &str,
+        role: &str,
+        text: &str,
+        created_at: &str,
+        attachments: Option<&Value>,
+        thinking: &str,
+        blocks: Option<&Value>,
+    ) -> Result<i64, rusqlite::Error> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO chat_messages (thread_id, role, text, created_at, attachments_json, thinking, blocks_json) \
+             VALUES (?,?,?,?,?,?,?)",
+            params_from_iter([
+                SqlValue::from(thread_id.to_string()),
+                SqlValue::from(role.to_string()),
+                SqlValue::from(text.to_string()),
+                SqlValue::from(created_at.to_string()),
+                SqlValue::from(attachments.filter(|value| !value.is_null()).map(|value| {
+                    serde_json::to_string(value).unwrap_or_default()
+                })),
+                SqlValue::from(if thinking.is_empty() {
+                    None
+                } else {
+                    Some(thinking.to_string())
+                }),
+                SqlValue::from(blocks.filter(|value| !value.is_null()).map(|value| {
+                    serde_json::to_string(value).unwrap_or_default()
+                })),
+            ]),
+        )?;
+        let message_id = transaction.last_insert_rowid();
+        transaction.execute(
+            "UPDATE chat_threads SET updated_at=? WHERE id=?",
+            params_from_iter([
+                SqlValue::from(created_at.to_string()),
+                SqlValue::from(thread_id.to_string()),
+            ]),
+        )?;
+        transaction.commit()?;
+        Ok(message_id)
+    }
+
+    /// store.thread_messages：attachments/blocks_json 反序列化为 JSON。
+    pub fn thread_messages(
+        &self,
+        thread_id: &str,
+        limit: i64,
+    ) -> Result<Vec<crate::models::ChatMessage>, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        let mut statement = connection.prepare(
+            "SELECT id, thread_id, role, text, created_at, attachments_json, thinking, blocks_json \
+             FROM chat_messages WHERE thread_id=? ORDER BY id LIMIT ?",
+        )?;
+        let rows = statement.query_map(
+            params_from_iter([SqlValue::from(thread_id.to_string()), SqlValue::from(limit)]),
+            |row| {
+                let attachments_json: Option<String> = row.get(5)?;
+                let thinking: Option<String> = row.get(6)?;
+                let blocks_json: Option<String> = row.get(7)?;
+                Ok(crate::models::ChatMessage {
+                    id: row.get(0)?,
+                    thread_id: row.get(1)?,
+                    role: row.get(2)?,
+                    text: row.get(3)?,
+                    created_at: row.get(4)?,
+                    attachments: attachments_json
+                        .and_then(|raw| serde_json::from_str(&raw).ok())
+                        .unwrap_or_default(),
+                    thinking: thinking.unwrap_or_default(),
+                    blocks: blocks_json
+                        .and_then(|raw| serde_json::from_str(&raw).ok())
+                        .unwrap_or_default(),
+                })
+            },
+        )?;
+        rows.collect()
+    }
+
+    /// store.set_thread_session_ref
+    pub fn set_thread_session_ref(
+        &self,
+        thread_id: &str,
+        session_ref: Option<&str>,
+    ) -> Result<(), rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            "UPDATE chat_threads SET session_ref=? WHERE id=?",
+            params_from_iter([
+                SqlValue::from(session_ref.map(String::from)),
+                SqlValue::from(thread_id.to_string()),
+            ]),
+        )?;
+        Ok(())
+    }
+
+    /// store.set_thread_acp_session
+    pub fn set_thread_acp_session(
+        &self,
+        thread_id: &str,
+        acp_session_id: Option<&str>,
+    ) -> Result<(), rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            "UPDATE chat_threads SET acp_session_id=? WHERE id=?",
+            params_from_iter([
+                SqlValue::from(acp_session_id.map(String::from)),
+                SqlValue::from(thread_id.to_string()),
+            ]),
+        )?;
+        Ok(())
+    }
+
+    /// store.rename_thread
+    pub fn rename_thread(
+        &self,
+        thread_id: &str,
+        title: &str,
+        updated_at: &str,
+    ) -> Result<(), rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            "UPDATE chat_threads SET title=?, updated_at=? WHERE id=?",
+            params_from_iter([
+                SqlValue::from(title.to_string()),
+                SqlValue::from(updated_at.to_string()),
+                SqlValue::from(thread_id.to_string()),
+            ]),
+        )?;
+        Ok(())
+    }
+
+    /// store.set_thread_source（换 Agent 继续）
+    pub fn set_thread_source(&self, thread_id: &str, source: &str) -> Result<(), rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            "UPDATE chat_threads SET source=? WHERE id=?",
+            params_from_iter([
+                SqlValue::from(source.to_string()),
+                SqlValue::from(thread_id.to_string()),
+            ]),
+        )?;
+        Ok(())
+    }
+
+    /// store.set_thread_overlay
+    pub fn set_thread_overlay(
+        &self,
+        thread_id: &str,
+        overlay_ref: Option<&str>,
+    ) -> Result<(), rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            "UPDATE chat_threads SET overlay_ref=? WHERE id=?",
+            params_from_iter([
+                SqlValue::from(overlay_ref.filter(|value| !value.is_empty()).map(String::from)),
+                SqlValue::from(thread_id.to_string()),
+            ]),
+        )?;
+        Ok(())
+    }
+
+    /// store.set_thread_settings：合并 settings_json 并同步 mode/model/thinking 列
+    pub fn set_thread_settings(
+        &self,
+        thread_id: &str,
+        values: &serde_json::Map<String, Value>,
+    ) -> Result<(), rusqlite::Error> {
+        if values.is_empty() {
+            return Ok(());
+        }
+        let connection = self.connection.lock().unwrap();
+        let merged: serde_json::Map<String, Value> = {
+            let mut statement =
+                connection.prepare("SELECT settings_json FROM chat_threads WHERE id=?")?;
+            let stored: Option<Option<String>> = statement
+                .query_row([thread_id], |row| row.get::<_, Option<String>>(0))
+                .ok();
+            let current: serde_json::Map<String, Value> = stored
+                .flatten()
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            let mut merged = current;
+            for (key, value) in values {
+                merged.insert(key.clone(), value.clone());
+            }
+            merged
+        };
+        let merged_text = serde_json::to_string(&merged).unwrap_or_default();
+        let mut columns = vec!["settings_json=?".to_string()];
+        let mut parameters: Vec<SqlValue> = vec![SqlValue::from(merged_text)];
+        for key in ["mode", "model", "thinking"] {
+            if let Some(value) = values.get(key).and_then(Value::as_str) {
+                columns.push(format!("{key}=?"));
+                parameters.push(SqlValue::from(if value.is_empty() {
+                    None
+                } else {
+                    Some(value.to_string())
+                }));
+            }
+        }
+        parameters.push(SqlValue::from(thread_id.to_string()));
+        connection.execute(
+            &format!("UPDATE chat_threads SET {} WHERE id=?", columns.join(", ")),
+            params_from_iter(parameters),
+        )?;
+        Ok(())
+    }
+
+    /// store.delete_messages_from：删除该消息及其后全部消息
+    pub fn delete_messages_from(
+        &self,
+        thread_id: &str,
+        message_id: i64,
+        updated_at: &str,
+    ) -> Result<usize, rusqlite::Error> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction()?;
+        let deleted = transaction.execute(
+            "DELETE FROM chat_messages WHERE thread_id=? AND id>=?",
+            params_from_iter([
+                SqlValue::from(thread_id.to_string()),
+                SqlValue::from(message_id),
+            ]),
+        )?;
+        transaction.execute(
+            "UPDATE chat_threads SET updated_at=? WHERE id=?",
+            params_from_iter([
+                SqlValue::from(updated_at.to_string()),
+                SqlValue::from(thread_id.to_string()),
+            ]),
+        )?;
+        transaction.commit()?;
+        Ok(deleted)
+    }
+
+    /// store.create_approval
+    pub fn create_approval(
+        &self,
+        approval_id: &str,
+        thread_id: &str,
+        title: &str,
+        kind: &str,
+        options_json: &str,
+    ) -> Result<(), rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            "INSERT INTO chat_approvals (id, thread_id, title, kind, options_json, \
+             status, created_at) VALUES (?,?,?,?,?,?,?)",
+            params_from_iter([
+                SqlValue::from(approval_id.to_string()),
+                SqlValue::from(thread_id.to_string()),
+                SqlValue::from(title.to_string()),
+                SqlValue::from(kind.to_string()),
+                SqlValue::from(options_json.to_string()),
+                SqlValue::from("pending".to_string()),
+                SqlValue::from(utc_now()),
+            ]),
+        )?;
+        Ok(())
+    }
+
+    /// store.list_pending_approvals
+    pub fn list_pending_approvals(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<Value>, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        let mut statement = connection.prepare(
+            "SELECT id, thread_id, title, kind, options_json, created_at \
+             FROM chat_approvals WHERE thread_id=? AND status='pending' ORDER BY created_at",
+        )?;
+        let rows = statement.query_map([thread_id], |row| {
+            let options_json: String = row.get(4)?;
+            Ok(serde_json::json!({
+                "id": row.get::<_, String>(0)?,
+                "thread_id": row.get::<_, String>(1)?,
+                "title": row.get::<_, String>(2)?,
+                "kind": row.get::<_, Option<String>>(3)?,
+                "options": serde_json::from_str::<Value>(&options_json).unwrap_or(Value::Null),
+                "created_at": row.get::<_, String>(5)?,
+            }))
+        })?;
+        rows.collect()
+    }
+
+    /// store.resolve_approval
+    pub fn resolve_approval(
+        &self,
+        approval_id: &str,
+        option_id: Option<&str>,
+        timeout: bool,
+    ) -> Result<(), rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            "UPDATE chat_approvals SET status=?, option_id=?, decided_at=? WHERE id=?",
+            params_from_iter([
+                SqlValue::from(if timeout { "timeout" } else { "decided" }.to_string()),
+                SqlValue::from(option_id.map(String::from)),
+                SqlValue::from(utc_now()),
+                SqlValue::from(approval_id.to_string()),
+            ]),
+        )?;
+        Ok(())
     }
 }
 

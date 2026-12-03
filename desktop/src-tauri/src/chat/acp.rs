@@ -1,0 +1,664 @@
+//! acp.py 的 Rust 对应物：ACP（Agent Client Protocol）客户端。
+//!
+//! JSON-RPC 2.0 over stdio（ndjson）。一个 AcpClient = 一个 agent 子进程
+//! + 一个会话。方言要点（kimi 2.8.1 真机实测）：
+//! - initialize → session/new → {sessionId, configOptions}
+//! - session/prompt 阻塞至 stopReason；更新经通知推送
+//! - session/request_permission（需回复 outcome）→ 交互审批
+//!
+//! Rust 结构：读循环在独立 tokio task；请求-响应用 oneshot 配对；
+//! 更新/权限/关闭经 mpsc 通道交 ChatManager 分发；权限决策经
+//! `reply_permission` 回写 stdin（绝不能阻塞读循环）。
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::mpsc;
+use tokio::sync::oneshot;
+
+pub const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(20);
+pub const SESSION_TIMEOUT: Duration = Duration::from_secs(30);
+pub const PROTOCOL_VERSION: i64 = 1;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct AcpError(pub String);
+
+/// 读循环分发的事件：更新载荷 / 权限请求（需回复 outcome）/ 进程关闭。
+#[derive(Debug)]
+pub enum AcpEvent {
+    Update(Value),
+    Permission { request_id: i64, params: Value },
+    Closed,
+}
+
+pub struct AcpClient(Arc<Inner>);
+
+struct Inner {
+    child: Mutex<Option<Child>>,
+    stdin: tokio::sync::Mutex<Option<tokio::process::ChildStdin>>,
+    closed: AtomicBool,
+    pending: Mutex<HashMap<i64, oneshot::Sender<Value>>>,
+    next_id: AtomicI64,
+    events: mpsc::UnboundedSender<AcpEvent>,
+    session_id: Mutex<Option<String>>,
+    resumed_fallback: AtomicBool,
+    config_options: Mutex<Vec<Value>>,
+    modes: Mutex<Option<Value>>,
+    permission_reply: mpsc::UnboundedSender<(i64, Value)>,
+    cwd: String,
+}
+
+impl Clone for AcpClient {
+    fn clone(&self) -> Self {
+        AcpClient(self.0.clone())
+    }
+}
+
+impl AcpClient {
+    /// 启动子进程 + initialize 握手。事件经 `events` 通道交给调用方；
+    /// 权限决策经 `reply_permission` 回写。
+    pub async fn start(
+        command: &[String],
+        cwd: &str,
+        env: &HashMap<String, String>,
+    ) -> Result<(AcpClient, mpsc::UnboundedReceiver<AcpEvent>), AcpError> {
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<(i64, Value)>();
+
+        let mut spawn = Command::new(&command[0]);
+        spawn
+            .args(&command[1..])
+            .current_dir(cwd)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .env_clear()
+            .envs(env);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            spawn.process_group(0);
+        }
+        let mut child = spawn
+            .spawn()
+            .map_err(|error| AcpError(format!("failed to start agent: {error}")))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| AcpError("agent stdin unavailable".to_string()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AcpError("agent stdout unavailable".to_string()))?;
+
+        let client = AcpClient(Arc::new(Inner {
+            child: Mutex::new(Some(child)),
+            stdin: tokio::sync::Mutex::new(Some(stdin)),
+            closed: AtomicBool::new(false),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicI64::new(1),
+            events: event_tx,
+            session_id: Mutex::new(None),
+            resumed_fallback: AtomicBool::new(false),
+            config_options: Mutex::new(Vec::new()),
+            modes: Mutex::new(None),
+            permission_reply: reply_tx,
+            cwd: cwd.to_string(),
+        }));
+
+        // 读循环：响应配对 + 通知分发 + server 请求处理
+        let reader_inner = client.0.clone();
+        tokio::spawn(async move {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line).await {
+                    Ok(0) | Err(_) => break, // EOF：进程退出
+                    Ok(_) => {}
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(message) = serde_json::from_str::<Value>(trimmed) else {
+                    continue;
+                };
+                if !message.is_object() {
+                    continue;
+                }
+                dispatch(&reader_inner, message);
+            }
+            reader_inner.closed.store(true, Ordering::SeqCst);
+            {
+                let mut pending = reader_inner.pending.lock().unwrap();
+                for (_id, sender) in pending.drain() {
+                    let _ = sender.send(Value::Null);
+                }
+            }
+            let _ = reader_inner.events.send(AcpEvent::Closed);
+        });
+
+        // 权限决策回写泵：reply 通道 → 写入 stdin
+        {
+            let pump_inner = client.0.clone();
+            tokio::spawn(async move {
+                while let Some((request_id, outcome)) = reply_rx.recv().await {
+                    let payload = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "result": outcome,
+                    });
+                    let _ = send_payload(&pump_inner, &payload).await;
+                }
+            });
+        }
+
+        // initialize 握手
+        let response = client
+            .request(
+                "initialize",
+                &serde_json::json!({
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "clientCapabilities": {
+                        "fs": {"readTextFile": false, "writeTextFile": false}
+                    },
+                }),
+                Some(INITIALIZE_TIMEOUT),
+            )
+            .await?;
+        if response.get("error").is_some_and(|error| !error.is_null()) {
+            client.close().await;
+            let detail = response
+                .get("error")
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+            return Err(AcpError(format!(
+                "agent initialize failed: {}",
+                detail.chars().take(200).collect::<String>()
+            )));
+        }
+
+        Ok((client, event_rx))
+    }
+
+    /// 发送请求并等待响应。超时/EOF 返回 `Value::Null`（上层按超时处理）。
+    pub async fn request(
+        &self,
+        method: &str,
+        params: &Value,
+        timeout: Option<Duration>,
+    ) -> Result<Value, AcpError> {
+        if self.0.closed.load(Ordering::SeqCst) {
+            return Err(AcpError("agent pipe closed".to_string()));
+        }
+        let request_id = self.0.next_id.fetch_add(1, Ordering::SeqCst);
+        let (sender, receiver) = oneshot::channel();
+        self.0.pending.lock().unwrap().insert(request_id, sender);
+        let payload = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+            "params": params,
+        });
+        if let Err(error) = send_payload(&self.0, &payload).await {
+            self.0.pending.lock().unwrap().remove(&request_id);
+            return Err(AcpError(format!("agent pipe closed: {error}")));
+        }
+        let response = match timeout {
+            Some(duration) => match tokio::time::timeout(duration, receiver).await {
+                Ok(Ok(result)) => result,
+                Ok(Err(_)) | Err(_) => {
+                    self.0.pending.lock().unwrap().remove(&request_id);
+                    return Ok(Value::Null);
+                }
+            },
+            None => receiver.await.unwrap_or(Value::Null),
+        };
+        Ok(response)
+    }
+
+    /// session/new → adopt_session
+    pub async fn new_session(&self, cwd: &str) -> Result<Value, AcpError> {
+        let response = self
+            .request(
+                "session/new",
+                &serde_json::json!({"cwd": cwd, "mcpServers": []}),
+                Some(SESSION_TIMEOUT),
+            )
+            .await?;
+        self.adopt_session(response, "session/new", None).await
+    }
+
+    /// session/load → adopt_session（sessionId 以入参兜底——不少 agent
+    /// 响应体不再重复 sessionId，漏兜底会误触发 session/new 丢上下文）
+    pub async fn load_session(&self, acp_session_id: &str, cwd: &str) -> Result<Value, AcpError> {
+        let response = self
+            .request(
+                "session/load",
+                &serde_json::json!({
+                    "sessionId": acp_session_id,
+                    "cwd": cwd,
+                    "mcpServers": [],
+                }),
+                Some(SESSION_TIMEOUT),
+            )
+            .await?;
+        self.adopt_session(response, "session/load", Some(acp_session_id))
+            .await
+    }
+
+    async fn adopt_session(
+        &self,
+        response: Value,
+        label: &str,
+        fallback_session_id: Option<&str>,
+    ) -> Result<Value, AcpError> {
+        if response.is_null() {
+            return Err(AcpError(format!("{label} timed out")));
+        }
+        if let Some(error) = response.get("error").filter(|error| !error.is_null()) {
+            let detail = error.to_string();
+            return Err(AcpError(format!(
+                "{label} failed: {}",
+                detail.chars().take(200).collect::<String>()
+            )));
+        }
+        let result = response.get("result").cloned().unwrap_or(Value::Null);
+        let result = if result.is_null() { &Value::Object(Default::default()) } else { &result };
+        let session_id = result
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(String::from);
+        {
+            let mut current = self.0.session_id.lock().unwrap();
+            *current = session_id
+                .or_else(|| fallback_session_id.map(String::from))
+                .or_else(|| current.clone());
+        }
+        let config_options = result
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        *self.0.config_options.lock().unwrap() = config_options.clone();
+        let modes = result.get("modes").cloned();
+        // 旧版规范：agent 用 modes 表达权限模式而没有 configOptions——
+        // 合成同形的 mode 选项，前端与设置逻辑无需分辨方言。
+        if modes.is_some()
+            && !config_options
+                .iter()
+                .any(|option| option.get("id").and_then(Value::as_str) == Some("mode"))
+        {
+            if let Some(modes) = &modes {
+                let available: Vec<Value> = modes
+                    .get("availableModes")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|mode| {
+                                let id = mode.get("id").and_then(Value::as_str)?;
+                                if id.is_empty() {
+                                    return None;
+                                }
+                                Some(serde_json::json!({
+                                    "value": id,
+                                    "name": mode.get("name").and_then(Value::as_str).unwrap_or(id),
+                                }))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !available.is_empty() {
+                    let mut options = self.0.config_options.lock().unwrap();
+                    options.push(serde_json::json!({
+                        "id": "mode",
+                        "name": "Mode",
+                        "category": "mode",
+                        "currentValue": modes.get("currentModeId"),
+                        "options": available,
+                    }));
+                }
+            }
+        }
+        *self.0.modes.lock().unwrap() = modes;
+        Ok(result.clone())
+    }
+
+    /// set_config：兼容三种方言（set_config_option → set_mode → set_model）
+    pub async fn set_config(&self, config_id: &str, value: &str) -> Result<(), AcpError> {
+        let session_id = self
+            .0
+            .session_id
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| AcpError("session not established".to_string()))?;
+        let has_option = self
+            .0
+            .config_options
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|option| option.get("id").and_then(Value::as_str) == Some(config_id));
+        if !has_option && config_id != "mode" && config_id != "model" {
+            return Err(AcpError(format!("unsupported config: {config_id}")));
+        }
+        let mut last_error = String::from("timeout");
+        if has_option {
+            let response = self
+                .request(
+                    "session/set_config_option",
+                    &serde_json::json!({
+                        "sessionId": session_id,
+                        "configId": config_id,
+                        "value": value,
+                    }),
+                    Some(SESSION_TIMEOUT),
+                )
+                .await?;
+            if response.get("error").is_none_or(Value::is_null) {
+                let mut options = self.0.config_options.lock().unwrap();
+                for option in options.iter_mut() {
+                    if option.get("id").and_then(Value::as_str) == Some(config_id) {
+                        option["currentValue"] = Value::from(value);
+                    }
+                }
+                return Ok(());
+            }
+            last_error = response
+                .get("error")
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+        }
+        let has_modes = self.0.modes.lock().unwrap().is_some();
+        if config_id == "mode" && has_modes {
+            let response = self
+                .request(
+                    "session/set_mode",
+                    &serde_json::json!({"sessionId": session_id, "modeId": value}),
+                    Some(SESSION_TIMEOUT),
+                )
+                .await?;
+            if response.get("error").is_none_or(Value::is_null) {
+                if let Some(modes) = &mut *self.0.modes.lock().unwrap() {
+                    modes["currentModeId"] = Value::from(value);
+                }
+                let mut options = self.0.config_options.lock().unwrap();
+                for option in options.iter_mut() {
+                    if option.get("id").and_then(Value::as_str) == Some("mode") {
+                        option["currentValue"] = Value::from(value);
+                    }
+                }
+                return Ok(());
+            }
+            last_error = response
+                .get("error")
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+        }
+        if config_id == "model" {
+            let response = self
+                .request(
+                    "session/set_model",
+                    &serde_json::json!({"sessionId": session_id, "modelId": value}),
+                    Some(SESSION_TIMEOUT),
+                )
+                .await?;
+            if response.get("error").is_none_or(Value::is_null) {
+                let mut options = self.0.config_options.lock().unwrap();
+                for option in options.iter_mut() {
+                    if option.get("id").and_then(Value::as_str) == Some("model") {
+                        option["currentValue"] = Value::from(value);
+                    }
+                }
+                return Ok(());
+            }
+            last_error = response
+                .get("error")
+                .map(|error| error.to_string())
+                .unwrap_or_default();
+        }
+        Err(AcpError(format!(
+            "set {config_id} failed: {}",
+            last_error.chars().take(200).collect::<String>()
+        )))
+    }
+
+    pub fn current_config(&self, config_id: &str) -> Option<String> {
+        self.0
+            .config_options
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|option| option.get("id").and_then(Value::as_str) == Some(config_id))
+            .and_then(|option| {
+                option
+                    .get("currentValue")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            })
+    }
+
+    pub fn config_options(&self) -> Vec<Value> {
+        self.0.config_options.lock().unwrap().clone()
+    }
+
+    pub fn session_id(&self) -> Option<String> {
+        self.0.session_id.lock().unwrap().clone()
+    }
+
+    pub fn cwd(&self) -> &str {
+        &self.0.cwd
+    }
+
+    /// session/prompt：发送一轮多模态输入，阻塞到回合结束返回 stopReason。
+    pub async fn prompt_blocks(&self, blocks: &[Value]) -> Result<String, AcpError> {
+        let session_id = self
+            .0
+            .session_id
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| AcpError("session not established".to_string()))?;
+        let response = self
+            .request(
+                "session/prompt",
+                &serde_json::json!({"sessionId": session_id, "prompt": blocks}),
+                None, // 无超时：prompt 阻塞至回合结束
+            )
+            .await?;
+        if response.is_null() {
+            return Err(AcpError("prompt timed out".to_string()));
+        }
+        if let Some(error) = response.get("error").filter(|error| !error.is_null()) {
+            let detail = error.to_string();
+            return Err(AcpError(format!(
+                "prompt failed: {}",
+                detail.chars().take(200).collect::<String>()
+            )));
+        }
+        Ok(response
+            .get("result")
+            .and_then(|result| result.get("stopReason"))
+            .and_then(Value::as_str)
+            .map(String::from)
+            .unwrap_or_else(|| "end_turn".to_string()))
+    }
+
+    pub fn text_prompt_blocks(text: &str) -> Vec<Value> {
+        vec![serde_json::json!({"type": "text", "text": text})]
+    }
+
+    /// session/cancel 通知
+    pub async fn cancel(&self) {
+        let session_id = self.0.session_id.lock().unwrap().clone();
+        let Some(session_id) = session_id else {
+            return;
+        };
+        if !self.alive() {
+            return;
+        }
+        let payload = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": {"sessionId": session_id},
+        });
+        let _ = send_payload(&self.0, &payload).await;
+    }
+
+    /// 权限决策回写（approval 通道决策完成后调用）
+    pub async fn reply_permission(&self, request_id: i64, outcome: Value) {
+        let _ = self.0.permission_reply.send((request_id, outcome));
+    }
+
+    pub fn alive(&self) -> bool {
+        if self.0.closed.load(Ordering::SeqCst) {
+            return false;
+        }
+        match self.0.child.try_lock() {
+            Ok(mut guard) => {
+                if let Some(child) = guard.as_mut() {
+                    matches!(child.try_wait(), Ok(None))
+                } else {
+                    false
+                }
+            }
+            Err(_) => true, // close() 正在等它退出：视为存活
+        }
+    }
+
+    /// 关闭：stdin 关闭 → 等 5s → killpg SIGKILL
+    pub async fn close(&self) {
+        if self.0.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(mut stdin) = self.0.stdin.lock().await.take() {
+            let _ = stdin.shutdown().await;
+        }
+        let child = self.0.child.lock().unwrap().take();
+        if let Some(mut child) = child {
+            match tokio::time::timeout(Duration::from_secs(5), child.wait()).await {
+                Ok(_) => {}
+                // 超时：杀整组（agent 会派生工具子进程，只杀主进程不够）
+                Err(_) => {
+                    #[cfg(unix)]
+                    if let Some(pid) = child.id() {
+                        let _ = std::process::Command::new("kill")
+                            .args(["-9", &format!("-{pid}")])
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status();
+                    }
+                    #[cfg(not(unix))]
+                    let _ = child.start_kill();
+                }
+            }
+        }
+        self.wake_pending();
+    }
+
+    fn wake_pending(&self) {
+        let mut pending = self.0.pending.lock().unwrap();
+        for (_id, sender) in pending.drain() {
+            let _ = sender.send(Value::Null);
+        }
+    }
+
+    pub fn set_resumed_fallback(&self, value: bool) {
+        self.0.resumed_fallback.store(value, Ordering::SeqCst);
+    }
+
+    pub fn take_resumed_fallback(&self) -> bool {
+        self.0.resumed_fallback.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn resumed_fallback(&self) -> bool {
+        self.0.resumed_fallback.load(Ordering::SeqCst)
+    }
+}
+
+async fn send_payload(inner: &Inner, payload: &Value) -> Result<(), std::io::Error> {
+    let mut stdin_guard = inner.stdin.lock().await;
+    let Some(stdin) = stdin_guard.as_mut() else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotConnected,
+            "agent not running",
+        ));
+    };
+    let line = format!("{}\n", serde_json::to_string(payload).unwrap_or_default());
+    stdin.write_all(line.as_bytes()).await?;
+    stdin.flush().await?;
+    Ok(())
+}
+
+/// 读循环分发：响应配对 / 权限请求 / ping / 其他请求 -32601 / 更新通知
+fn dispatch(inner: &Arc<Inner>, message: Value) {
+    let request_id = message.get("id").cloned();
+    let method = message.get("method").and_then(Value::as_str).map(String::from);
+
+    if let Some(id_value) = &request_id {
+        if method.is_none() && (message.get("result").is_some() || message.get("error").is_some()) {
+            let id = id_value.as_i64().unwrap_or(-1);
+            let sender = inner.pending.lock().unwrap().remove(&id);
+            if let Some(sender) = sender {
+                let _ = sender.send(message.clone());
+            }
+            return;
+        }
+    }
+
+    match method.as_deref() {
+        Some("session/request_permission") => {
+            // 审批需阻塞等待用户点击（最多 300s）：交由上层任务处理，
+            // 绝不能阻塞读循环，否则审批期间 ping/update/cancel 全部卡死。
+            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            let request_id = request_id.and_then(|value| value.as_i64()).unwrap_or(-1);
+            let _ = inner.events.send(AcpEvent::Permission { request_id, params });
+        }
+        Some("ping") => {
+            if let Some(id_value) = &request_id {
+                let payload = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id_value,
+                    "result": {},
+                });
+                let inner = inner.clone();
+                tokio::spawn(async move {
+                    let _ = send_payload(&inner, &payload).await;
+                });
+            }
+        }
+        Some(method) => {
+            // 其余 agent→client 请求：明确拒绝而不是让对端干等
+            if let Some(id_value) = &request_id {
+                let payload = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id_value,
+                    "error": {"code": -32601, "message": format!("method not supported: {method}")},
+                });
+                let inner = inner.clone();
+                tokio::spawn(async move {
+                    let _ = send_payload(&inner, &payload).await;
+                });
+            }
+        }
+        None => {
+            // 通知：session/update → on_update
+            if let Some(update) = message
+                .get("params")
+                .and_then(|params| params.get("update"))
+                .cloned()
+            {
+                let _ = inner.events.send(AcpEvent::Update(update));
+            }
+        }
+    }
+}

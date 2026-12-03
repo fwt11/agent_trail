@@ -6,6 +6,7 @@
 
 mod adapters;
 mod app;
+mod chat;
 mod content;
 mod launcher;
 mod models;
