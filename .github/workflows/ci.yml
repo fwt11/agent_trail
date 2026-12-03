@@ -768,7 +768,7 @@ jobs:
           # 10) 会话交接：素材组装 + 派生线程 + 种子附件
           from session_trail.handoff import build_handoff
           from session_trail.adapters.zcode import ZCodeAdapter
-          with tempfile.TemporaryDirectory() as tmp:
+          with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
               data_dir = Path(tmp) / "data"
               store = LocalStore(data_dir / "index.sqlite")
               # zcode todo fixture
@@ -835,13 +835,14 @@ jobs:
               seed = store.thread_messages(tid)[0]
               assert {a["name"] for a in seed.attachments} == {"handoff.md", "transcript.md"}
               assert Path(seed.attachments[0]["path"]).is_file()
-              task_id = manager.start_turn(tid, "请开始交接")
-              turn = manager.subscribe(task_id)
-              deadline = time.time() + 15
-              while not turn.is_finished and time.time() < deadline:
-                  time.sleep(0.05)
-              texts = "".join(e.get("text", "") for e in turn.events if e.get("type") == "text")
-              assert "links=" in texts and "handoff.md" in texts and "transcript.md" in texts, texts
+              if os.name == "posix":  # 回合走 ACP 桩：Windows 无法执行无扩展名的 sh 桩
+                  task_id = manager.start_turn(tid, "请开始交接")
+                  turn = manager.subscribe(task_id)
+                  deadline = time.time() + 15
+                  while not turn.is_finished and time.time() < deadline:
+                      time.sleep(0.05)
+                  texts = "".join(e.get("text", "") for e in turn.events if e.get("type") == "text")
+                  assert "links=" in texts and "handoff.md" in texts and "transcript.md" in texts, texts
               manager.close_all()
               store.close()
           # 10.1) 第一期补强：源记录路径清单 / 字节预算 / 润色回退
@@ -917,7 +918,7 @@ jobs:
           # 11) 会话视图（overlay）：多层时间归并 + 派生线程 + 自层注入
           from session_trail.handoff import build_overlay, auto_layers
           from session_trail.models import ChatThread as _CT
-          with tempfile.TemporaryDirectory() as tmp:
+          with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
               data_dir = Path(tmp) / "data"
               store = LocalStore(data_dir / "index.sqlite")
               def _rollout(sid, stamp, text):
