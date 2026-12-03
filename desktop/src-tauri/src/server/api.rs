@@ -14,7 +14,7 @@ use super::SharedState;
 /// 以 Python parse_qs 的语义解析查询串：多值保留全部出现，
 /// 单值也是长度为 1 的列表（axum 的 Query<HashMap<String, Vec<String>>>
 /// 不接受单值，故手工解析）。
-fn parse_query(raw: Option<&str>) -> HashMap<String, Vec<String>> {
+pub fn parse_query(raw: Option<&str>) -> HashMap<String, Vec<String>> {
     use form_urlencoded::parse;
     let mut map: HashMap<String, Vec<String>> = HashMap::new();
     if let Some(raw) = raw {
@@ -126,7 +126,7 @@ pub async fn status(State(state): State<SharedState>) -> Response {
         "session_count": session_count,
         "content_enabled": runtime.content_enabled,
         "fts_available": runtime.store.fts_available(),
-        "chat_enabled": false,
+        "chat_enabled": runtime.chat_enabled,
         "version": env!("CARGO_PKG_VERSION"),
     }))
 }
@@ -562,18 +562,6 @@ pub async fn skills_remove(
         })),
         Err(message) => unavailable_response(StatusCode::CONFLICT, &message),
     }
-}
-
-pub async fn chat_capabilities() -> Response {
-    json_response(serde_json::json!({ "agents": [] }))
-}
-
-pub async fn chat_threads() -> Response {
-    json_response(serde_json::json!({ "threads": [] }))
-}
-
-pub async fn quota() -> Response {
-    json_response(serde_json::json!({ "quota": {} }))
 }
 
 pub async fn update_status(State(_state): State<SharedState>) -> Response {

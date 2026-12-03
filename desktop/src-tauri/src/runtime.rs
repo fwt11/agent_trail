@@ -21,7 +21,11 @@ pub struct Runtime {
     pub store: Arc<Store>,
     pub scanner: Arc<ScanService>,
     pub indexer: Arc<ContentIndexer>,
+    pub chat: Option<Arc<crate::chat::manager::ChatManager>>,
+    pub data_dir: Option<PathBuf>,
     pub content_enabled: bool,
+    #[allow(dead_code)] // api.rs status 端点读取
+    pub chat_enabled: bool,
     stop: Arc<AtomicBool>,
 }
 
@@ -45,11 +49,25 @@ impl Runtime {
             .collect();
         let scanner = Arc::new(ScanService::new(store.clone(), adapters.clone()));
         let indexer = Arc::new(ContentIndexer::new(store.clone(), adapters));
+        // chat uploads 目录：data_dir/chat_uploads
+        let chat = if content {
+            Some(crate::chat::manager::ChatManager::new(
+                store.clone(),
+                Some(data_dir.join("chat_uploads")),
+                true,
+                true,
+            ))
+        } else {
+            None
+        };
         let runtime = Runtime {
             store,
             scanner,
             indexer,
+            chat,
+            data_dir: Some(data_dir.to_path_buf()),
             content_enabled: content,
+            chat_enabled: content,
             stop: Arc::new(AtomicBool::new(false)),
         };
         runtime.initial_pass();
@@ -122,6 +140,12 @@ impl Runtime {
     #[allow(dead_code)]
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        if let Some(chat) = &self.chat {
+            let chat = chat.clone();
+            tokio::spawn(async move {
+                chat.close_all().await;
+            });
+        }
     }
 }
 

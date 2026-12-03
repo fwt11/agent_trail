@@ -10,6 +10,15 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 
+/// 有状态/无状态行解析器统一接口（每回合独立实例）。
+pub trait LineParser: Send {
+    fn parse(&mut self, raw: &str) -> Option<ChatEvent>;
+    /// 被动捕获的额度事件（push-only：绝不主动探测）
+    fn take_rate_limit_event(&mut self) -> Option<Value> {
+        None
+    }
+}
+
 /// models.ChatEvent（asdict 字段名对齐前端消费契约）
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ChatEvent {
@@ -207,7 +216,9 @@ pub fn resolve_executable(name: &str, extra_dirs: &[String]) -> Option<String> {
 
 // ---- ChatBackend 注册表 ----
 
+#[derive(Clone)]
 pub struct ChatBackend {
+    #[allow(dead_code)] // 图标/日志按 source 匹配
     pub source: &'static str,
     pub executable: &'static str,
     pub prompt_via: PromptVia,
@@ -222,7 +233,7 @@ pub struct ChatBackend {
     /// 依赖环境的 ACP 命令构造（npx 桥/独立二进制），None 表示不可用则回退 one-shot
     pub acp_command_builder: fn() -> Option<Vec<String>>,
     /// 解析器工厂（有状态后端每回合独立实例）
-    parser: fn() -> Box<dyn FnMut(&str) -> Option<ChatEvent> + Send>,
+    parser: fn() -> Box<dyn LineParser>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,7 +253,7 @@ impl ChatBackend {
             .or_else(|| self.acp_command.map(|parts| parts.iter().map(|part| part.to_string()).collect()))
     }
 
-    pub fn create_parser(&self) -> Box<dyn FnMut(&str) -> Option<ChatEvent> + Send> {
+    pub fn create_parser(&self) -> Box<dyn LineParser> {
         (self.parser)()
     }
 
@@ -286,8 +297,12 @@ pub struct ClaudeStreamParser {
     pub rate_limit_event: Option<Value>,
 }
 
-impl ClaudeStreamParser {
-    pub fn parse(&mut self, raw: &str) -> Option<ChatEvent> {
+impl LineParser for ClaudeStreamParser {
+    fn take_rate_limit_event(&mut self) -> Option<Value> {
+        self.rate_limit_event.take()
+    }
+
+    fn parse(&mut self, raw: &str) -> Option<ChatEvent> {
         let value = json_dict(raw)?;
         let kind = value.get("type").and_then(Value::as_str)?;
         match kind {
@@ -377,8 +392,8 @@ pub struct CodexEventParser {
     saw_updates: bool,
 }
 
-impl CodexEventParser {
-    pub fn parse(&mut self, raw: &str) -> Option<ChatEvent> {
+impl LineParser for CodexEventParser {
+    fn parse(&mut self, raw: &str) -> Option<ChatEvent> {
         let value = json_dict(raw)?;
         let kind = value.get("type").and_then(Value::as_str)?;
         match kind {
@@ -485,20 +500,26 @@ pub fn zcode_parse(_raw: &str) -> Option<ChatEvent> {
     None
 }
 
-fn claude_parser_factory() -> Box<dyn FnMut(&str) -> Option<ChatEvent> + Send> {
-    let mut parser = ClaudeStreamParser::default();
-    Box::new(move |raw| parser.parse(raw))
+fn claude_parser_factory() -> Box<dyn LineParser> {
+    Box::new(ClaudeStreamParser::default())
 }
 
-fn codex_parser_factory() -> Box<dyn FnMut(&str) -> Option<ChatEvent> + Send> {
-    let mut parser = CodexEventParser::default();
-    Box::new(move |raw| parser.parse(raw))
+fn codex_parser_factory() -> Box<dyn LineParser> {
+    Box::new(CodexEventParser::default())
+}
+
+struct StatelessParser(fn(&str) -> Option<ChatEvent>);
+
+impl LineParser for StatelessParser {
+    fn parse(&mut self, raw: &str) -> Option<ChatEvent> {
+        (self.0)(raw)
+    }
 }
 
 fn stateless(
     parse: fn(&str) -> Option<ChatEvent>,
-) -> Box<dyn FnMut(&str) -> Option<ChatEvent> + Send> {
-    Box::new(move |raw| parse(raw))
+) -> Box<dyn LineParser> {
+    Box::new(StatelessParser(parse))
 }
 
 // ---- argv 模板 ----
@@ -583,6 +604,7 @@ fn no_env_extra() -> HashMap<String, String> {
     HashMap::new()
 }
 
+#[allow(dead_code)] // spawn 环境注入在 acp_env 统一处理
 fn zcode_env_extra() -> HashMap<String, String> {
     zcode_bin_env().unwrap_or_default()
 }
@@ -627,7 +649,7 @@ fn zcode_bin_env() -> Option<HashMap<String, String>> {
 
 /// zcode ACP 通道：npx zcode-acp-server（需 Node）+ ZCODE_BIN 注入。
 fn zcode_acp_command() -> Option<Vec<String>> {
-    let env = zcode_bin_env()?;
+    let _env = zcode_bin_env()?;
     let node = resolve_executable("node", &[])?;
     let npx_path = Path::new(&node).parent()?.join("npx");
     if !npx_path.is_file() {
@@ -729,15 +751,15 @@ pub fn chat_backends() -> HashMap<&'static str, ChatBackend> {
     ])
 }
 
-fn stateless_opencode() -> Box<dyn FnMut(&str) -> Option<ChatEvent> + Send> {
+fn stateless_opencode() -> Box<dyn LineParser> {
     stateless(opencode_parse)
 }
 
-fn stateless_kimi() -> Box<dyn FnMut(&str) -> Option<ChatEvent> + Send> {
+fn stateless_kimi() -> Box<dyn LineParser> {
     stateless(kimi_parse)
 }
 
-fn stateless_zcode() -> Box<dyn FnMut(&str) -> Option<ChatEvent> + Send> {
+fn stateless_zcode() -> Box<dyn LineParser> {
     stateless(zcode_parse)
 }
 

@@ -10,7 +10,11 @@
 
 pub mod api;
 pub mod auth;
+pub mod chat_api;
 pub mod embed;
+
+/// chat send 的 prompt 上限（Python CHAT_BODY_MAX）
+pub const CHAT_BODY_MAX: usize = 64 * 1024;
 
 use std::sync::Arc;
 
@@ -44,8 +48,12 @@ pub async fn start_server(port: u16, runtime: Arc<Runtime>) -> Result<String, St
         key: key.clone(),
         host_header: format!("127.0.0.1:{port}"),
         base_url: base_url.clone(),
-        runtime,
+        runtime: runtime.clone(),
     });
+    // 聊天后台任务（空闲回收 + 配置预取）在 tokio 上下文内启动
+    if let Some(chat) = runtime.chat.as_ref() {
+        chat.start_background();
+    }
     let router = router(state);
     tokio::spawn(async move {
         if let Err(error) = axum::serve(listener, router).await {
@@ -112,6 +120,23 @@ pub fn build_runtime(
 
 fn router(state: SharedState) -> Router {
     Router::new()
+        .route("/api/chat/capabilities", get(chat_api::chat_capabilities_real))
+        .route("/api/chat/threads", get(chat_api::chat_threads))
+        .route("/api/chat/thread", get(chat_api::chat_thread))
+        .route("/api/chat/new", post(chat_api::chat_new))
+        .route("/api/chat/send", post(chat_api::chat_send).layer(axum::extract::DefaultBodyLimit::max(15 * 1024 * 1024)))
+        .route("/api/chat/cancel", post(chat_api::chat_cancel))
+        .route("/api/chat/stream", get(chat_api::chat_stream))
+        .route("/api/chat/config", get(chat_api::chat_config))
+        .route("/api/chat/config-defaults", get(chat_api::chat_config_defaults))
+        .route("/api/chat/config-refresh", get(chat_api::chat_config_refresh))
+        .route("/api/chat/approvals", get(chat_api::chat_approvals))
+        .route("/api/chat/approvals/decision", post(chat_api::chat_approval_decision))
+        .route("/api/chat/agent", post(chat_api::chat_agent))
+        .route("/api/chat/settings", post(chat_api::chat_settings))
+        .route("/api/chat/messages/delete", post(chat_api::chat_messages_delete))
+        .route("/api/chat/file", get(chat_api::chat_file))
+        .route("/api/quota", get(chat_api::quota))
         .route("/api/status", get(api::status))
         .route("/api/sessions", get(api::sessions))
         .route("/api/session/messages", get(api::session_messages))
@@ -124,9 +149,6 @@ fn router(state: SharedState) -> Router {
         .route("/api/skills/install", post(api::skills_install))
         .route("/api/skills/remove", post(api::skills_remove))
         .route("/api/update/check", post(api::update_status))
-        .route("/api/chat/capabilities", get(api::chat_capabilities))
-        .route("/api/chat/threads", get(api::chat_threads))
-        .route("/api/quota", get(api::quota))
         .route("/api/update/status", get(api::update_status))
         .route("/", get(embed::index))
         .route("/styles.css", get(embed::styles_css))
@@ -219,7 +241,7 @@ mod tests {
         )
         .await;
         assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
-        assert!(resp.contains("\"chat_enabled\":false"), "{resp}");
+        assert!(resp.contains("\"chat_enabled\":true"), "{resp}");
 
         // 5) POST 缺 Origin → 403
         let resp = send_raw(

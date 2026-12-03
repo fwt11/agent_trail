@@ -4,4 +4,5 @@
 //! - `parsers`：one-shot 后端注册表（argv 模板 + stdout 行解析）
 //! - `manager`：ChatManager（回合状态机 / SSE 重放 / 审批 / 限流 / 回收）
 pub mod acp;
+pub mod manager;
 pub mod parsers;

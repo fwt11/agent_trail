@@ -11,6 +11,7 @@
 //! `reply_permission` 回写 stdin（绝不能阻塞读循环）。
 
 use std::collections::HashMap;
+
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -32,12 +33,15 @@ pub struct AcpError(pub String);
 /// 读循环分发的事件：更新载荷 / 权限请求（需回复 outcome）/ 进程关闭。
 #[derive(Debug)]
 pub enum AcpEvent {
+    #[allow(dead_code)] // session/update 走同步回调时的备用通道
     Update(Value),
     Permission { request_id: i64, params: Value },
     Closed,
 }
 
 pub struct AcpClient(Arc<Inner>);
+
+pub type UpdateCallback = Arc<dyn Fn(&str, &Value) + Send + Sync>;
 
 struct Inner {
     child: Mutex<Option<Child>>,
@@ -46,12 +50,16 @@ struct Inner {
     pending: Mutex<HashMap<i64, oneshot::Sender<Value>>>,
     next_id: AtomicI64,
     events: mpsc::UnboundedSender<AcpEvent>,
+    /// 读循环内联调用的同步更新回调（保证更新先于响应处理）
+    on_update: Mutex<Option<UpdateCallback>>,
     session_id: Mutex<Option<String>>,
     resumed_fallback: AtomicBool,
     config_options: Mutex<Vec<Value>>,
     modes: Mutex<Option<Value>>,
     permission_reply: mpsc::UnboundedSender<(i64, Value)>,
     cwd: String,
+    /// bind_client 绑定线程后设置的 thread_id（读循环同步回调使用）
+    on_update_label: Mutex<String>,
 }
 
 impl Clone for AcpClient {
@@ -81,10 +89,7 @@ impl AcpClient {
             .env_clear()
             .envs(env);
         #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            spawn.process_group(0);
-        }
+        spawn.process_group(0); // 独立进程组：tokio Command 自带方法
         let mut child = spawn
             .spawn()
             .map_err(|error| AcpError(format!("failed to start agent: {error}")))?;
@@ -108,6 +113,8 @@ impl AcpClient {
             resumed_fallback: AtomicBool::new(false),
             config_options: Mutex::new(Vec::new()),
             modes: Mutex::new(None),
+            on_update: Mutex::new(None),
+            on_update_label: Mutex::new(String::new()),
             permission_reply: reply_tx,
             cwd: cwd.to_string(),
         }));
@@ -493,6 +500,7 @@ impl AcpClient {
             .unwrap_or_else(|| "end_turn".to_string()))
     }
 
+    #[allow(dead_code)] // 便捷构造，后续 image 块复用
     pub fn text_prompt_blocks(text: &str) -> Vec<Value> {
         vec![serde_json::json!({"type": "text", "text": text})]
     }
@@ -572,10 +580,17 @@ impl AcpClient {
         }
     }
 
+    /// 设置读循环内联的同步更新回调（bind_client 调用）
+    pub fn set_update_callback(&self, callback: UpdateCallback, label: &str) {
+        *self.0.on_update.lock().unwrap() = Some(callback);
+        *self.0.on_update_label.lock().unwrap() = label.to_string();
+    }
+
     pub fn set_resumed_fallback(&self, value: bool) {
         self.0.resumed_fallback.store(value, Ordering::SeqCst);
     }
 
+    #[allow(dead_code)]
     pub fn take_resumed_fallback(&self) -> bool {
         self.0.resumed_fallback.swap(false, Ordering::SeqCst)
     }
@@ -636,8 +651,24 @@ fn dispatch(inner: &Arc<Inner>, message: Value) {
                 });
             }
         }
-        Some(method) => {
-            // 其余 agent→client 请求：明确拒绝而不是让对端干等
+        // 通知（method 有值但无 id）：session/update → 同步回调处理。
+        // 这里是读循环的关键路径：更新必须先于响应处理（对齐 Python
+        // 读线程内联调用 on_update 的行为），否则竞态丢失流式事件。
+        Some("session/update") | Some("session/development/update") => {
+            if let Some(update) = message
+                .get("params")
+                .and_then(|params| params.get("update"))
+                .cloned()
+            {
+                let callback = inner.on_update.lock().unwrap().clone();
+                if let Some(callback) = callback {
+                    let label = inner.on_update_label.lock().unwrap().clone();
+                    callback(&label, &update);
+                }
+            }
+        }
+        Some(method) if request_id.is_some() => {
+            // 其余 agent→client 请求（带 id 需要响应）：明确拒绝而不是让对端干等
             if let Some(id_value) = &request_id {
                 let payload = serde_json::json!({
                     "jsonrpc": "2.0",
@@ -650,15 +681,8 @@ fn dispatch(inner: &Arc<Inner>, message: Value) {
                 });
             }
         }
-        None => {
-            // 通知：session/update → on_update
-            if let Some(update) = message
-                .get("params")
-                .and_then(|params| params.get("update"))
-                .cloned()
-            {
-                let _ = inner.events.send(AcpEvent::Update(update));
-            }
+        _ => {
+            // 其他通知：忽略
         }
     }
 }

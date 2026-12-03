@@ -835,6 +835,7 @@ impl Store {
     }
 
     /// store.set_thread_overlay
+    #[allow(dead_code)] // overlay M2-6 接入
     pub fn set_thread_overlay(
         &self,
         thread_id: &str,
