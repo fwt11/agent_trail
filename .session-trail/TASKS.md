@@ -17,4 +17,5 @@
 - [x] 审核问题 5 项全修：屏蔽 `session/load` 历史回放污染、禁止预建空白会话劫持旧线程、`resumed_fallback` 跨 `thread_config()` 兜底、`app.js` `done` 补 `if (displayed)` 守卫、重试清半截缓冲与审批后 `_touch_acp`（2026-12-02，随 v0.9.7 发布）
 - [x] P0/P1/P2 深度审核 7 项全修：回滚删除重建上下文与去重气泡、系统种子与用户附件分离消除滚雪球、ACP 同线程建连锁+异步审批+取消唤醒审批、并发限流与重入保护、`[compaction-point]` 去重与隐藏、`/api/chat/file` `is_relative_to` 校验、前端流式 `response.ok`/优雅停止/尾块增量 DOM 更新（2026-12-03，随 v0.9.8 发布）
 - [x] 修复 `session_trail.__version__` 硬编码 `0.1.0`：与 `update.current_version()` 统一从 `pyproject.toml` / `importlib.metadata` 解析（2026-12-03，随 v0.9.9 发布）
+- [x] 换 Agent 后新 agent 失忆（外部用户截图报告）：交接提示语只落库不发模型 + 附件路径只在 resource_link 被 minimal ACP agent 丢弃——`_content_blocks` 补 `[附件文件]` 路径文本块、`start_turn` 并入全部交接提示语（2026-12-03，随 v0.9.10 发布）
 - [ ] 处理源会话遗留的 6 条待办（详见交接简报）（来自 zcode 交接）
