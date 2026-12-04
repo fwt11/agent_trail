@@ -127,7 +127,11 @@ impl AcpClient {
             loop {
                 line.clear();
                 match reader.read_line(&mut line).await {
-                    Ok(0) | Err(_) => break, // EOF：进程退出
+                    Ok(0) | Err(_) => {
+                        #[cfg(test)]
+                        eprintln!("[dbg acp] reader EOF");
+                        break;
+                    }
                     Ok(_) => {}
                 }
                 let trimmed = line.trim();
@@ -135,11 +139,17 @@ impl AcpClient {
                     continue;
                 }
                 let Ok(message) = serde_json::from_str::<Value>(trimmed) else {
+                    #[cfg(test)]
+                    eprintln!("[dbg acp] read non-json: {}", &trimmed[..trimmed.len().min(60)]);
                     continue;
                 };
                 if !message.is_object() {
                     continue;
                 }
+                #[cfg(test)]
+                eprintln!("[dbg acp] read: method={:?} id={:?}", 
+                    message.get("method").and_then(Value::as_str),
+                    message.get("id").map(|v| v.to_string()));
                 dispatch(&reader_inner, message);
             }
             reader_inner.closed.store(true, Ordering::SeqCst);
@@ -168,6 +178,8 @@ impl AcpClient {
         }
 
         // initialize 握手
+        #[cfg(test)]
+        eprintln!("[dbg acp] sending initialize");
         let response = client
             .request(
                 "initialize",
@@ -191,6 +203,8 @@ impl AcpClient {
                 detail.chars().take(200).collect::<String>()
             )));
         }
+        #[cfg(test)]
+        eprintln!("[dbg acp] initialize ok, response null={}", response.is_null());
 
         Ok((client, event_rx))
     }
@@ -267,6 +281,8 @@ impl AcpClient {
         label: &str,
         fallback_session_id: Option<&str>,
     ) -> Result<Value, AcpError> {
+        #[cfg(test)]
+        eprintln!("[dbg acp] {label} response null={}", response.is_null());
         if response.is_null() {
             return Err(AcpError(format!("{label} timed out")));
         }
@@ -468,6 +484,8 @@ impl AcpClient {
 
     /// session/prompt：发送一轮多模态输入，阻塞到回合结束返回 stopReason。
     pub async fn prompt_blocks(&self, blocks: &[Value]) -> Result<String, AcpError> {
+        #[cfg(test)]
+        eprintln!("[dbg acp] sending prompt");
         let session_id = self
             .0
             .session_id
@@ -479,9 +497,11 @@ impl AcpClient {
             .request(
                 "session/prompt",
                 &serde_json::json!({"sessionId": session_id, "prompt": blocks}),
-                None, // 无超时：prompt 阻塞至回合结束
+                Some(Duration::from_secs(300)), // 安全网：正常回合远快于此
             )
             .await?;
+        #[cfg(test)]
+        eprintln!("[dbg acp] prompt response null={}", response.is_null());
         if response.is_null() {
             return Err(AcpError("prompt timed out".to_string()));
         }
@@ -601,6 +621,10 @@ impl AcpClient {
 }
 
 async fn send_payload(inner: &Inner, payload: &Value) -> Result<(), std::io::Error> {
+    #[cfg(test)]
+    if let Some(method) = payload.get("method") {
+        eprintln!("[dbg acp] sending: {}", method.as_str().unwrap_or("?"));
+    }
     let mut stdin_guard = inner.stdin.lock().await;
     let Some(stdin) = stdin_guard.as_mut() else {
         return Err(std::io::Error::new(

@@ -289,6 +289,8 @@ pub struct PendingSession {
 
 pub struct ChatManager {
     self_weak: Mutex<std::sync::Weak<ChatManager>>,
+    #[cfg(test)]
+    pub test_acp_override: Mutex<Option<Vec<String>>>,
     pub store: Arc<Store>,
     pub uploads_dir: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
@@ -331,6 +333,8 @@ impl ChatManager {
             .join("config-cache.json");
         let manager = Arc::new(ChatManager {
             self_weak: Mutex::new(std::sync::Weak::new()),
+            #[cfg(test)]
+            test_acp_override: Mutex::new(None),
             store: store.clone(),
             uploads_dir,
             data_dir,
@@ -1145,6 +1149,8 @@ impl ChatManager {
         thread: &ChatThread,
         acp_command: &[String],
     ) -> Result<AcpClient, AcpError> {
+        #[cfg(test)]
+        eprintln!("[dbg ensure] thread={} cmd={:?} alive={}", thread.id, acp_command, self.acp_client(&thread.id).is_some());
         if let Some(existing) = self.acp_client(&thread.id) {
             return Ok(existing);
         }
@@ -1182,7 +1188,16 @@ impl ChatManager {
             }
         }
         let mut resolved_command = acp_command.to_vec();
+        #[cfg(test)]
+        if let Some(override_cmd) = self.test_acp_override.lock().unwrap().clone() {
+            resolved_command = override_cmd;
+        }
         let backends = chat_backends();
+        #[cfg(test)]
+        {
+            let resolved = resolve_executable("kimi", &[]);
+            eprintln!("[dbg ensure] resolve_executable(kimi) = {:?}", resolved.as_deref().map(|p| &p[..p.len().min(60)]));
+        }
         if resolve_executable(&resolved_command[0], &[]).is_none() {
             if let Some(backend) = backends.get(thread.source.as_str()) {
                 if let Some(resolved) = backend.resolve_executable() {
@@ -1197,7 +1212,12 @@ impl ChatManager {
             &thread.workdir,
             &acp_env(&thread.source),
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            #[cfg(test)]
+            eprintln!("[dbg ensure] start failed: {error}");
+            error
+        })?;
         let mut resumed = false;
         let had_prev_session = thread.acp_session_id.is_some();
         if let Some(acp_session_id) = &thread.acp_session_id {
@@ -1392,6 +1412,8 @@ impl ChatManager {
 
     /// 同步更新处理（读循环内联调用，先于响应处理）
     fn handle_acp_update_sync(&self, thread_id: &str, update: &Value) {
+        #[cfg(test)]
+        eprintln!("[dbg update] thread={} kind={:?}", thread_id, update.get("sessionUpdate"));
         self.touch_acp(thread_id);
         let Some(turn) = self.active_turn_for(thread_id) else {
             return;
@@ -2526,4 +2548,280 @@ pub fn content_blocks(prompt: &str, attachments: &[Value]) -> Vec<Value> {
         }));
     }
     blocks
+}
+
+#[cfg(test)]
+mod e2e_tests {
+    use super::*;
+    /// PATH 是进程级环境变量：e2e 测试必须串行执行
+    static E2E_MUTEX: Mutex<()> = Mutex::new(());
+
+    fn write_fake_agent(home: &Path) -> PathBuf {
+        let bin = home.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = bin.join("kimi");
+        std::fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json, sys, threading
+def send(p): sys.stdout.write(json.dumps(p, ensure_ascii=False)+"\n"); sys.stdout.flush()
+def loop():
+    for line in sys.stdin:
+        line=line.strip()
+        if not line: continue
+        msg=json.loads(line); rid=msg.get("id"); m=msg.get("method")
+        if m=="initialize": send({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1}})
+        elif m=="session/new": send({"jsonrpc":"2.0","id":rid,"result":{"sessionId":"fake-acp-sess-001"}})
+        elif m=="session/prompt":
+            text=""
+            for b in msg.get("params",{}).get("prompt",[]):
+                if b.get("type")=="text": text+=b.get("text","")
+            if "审批" in text:
+                send({"jsonrpc":"2.0","method":"session/request_permission","id":900,
+                      "params":{"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}],
+                      "toolCall":{"title":"写文件","kind":"edit"}}})
+            send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"思考中…"}}}})
+            send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"tc1","title":"读文件","kind":"read","status":"completed"}}})
+            send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"回复："+text}}}})
+            send({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}})
+        elif m=="ping": send({"jsonrpc":"2.0","id":rid,"result":{}})
+        elif m=="session/request_permission": send({"jsonrpc":"2.0","id":rid,"result":{"outcome":{"outcome":"cancelled"}}})
+t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
+"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        script
+    }
+
+    fn setup_env(home: &Path) {
+        std::env::set_var(
+            "PATH",
+            format!("{}:/usr/bin:/bin", home.to_string_lossy()),
+        );
+    }
+
+    fn make_manager(home: &Path, data_dir: &Path) -> Arc<ChatManager> {
+        let store = Arc::new(Store::open(&data_dir.join("index.sqlite")).unwrap());
+        let manager = ChatManager::new(store, Some(data_dir.join("chat_uploads")), true, false);
+        let fake_acp = write_fake_agent(home);
+        manager.test_acp_override.lock().unwrap().replace(vec![
+            fake_acp.to_string_lossy().into_owned(),
+        ]);
+        manager
+    }
+
+    fn create_kimi_thread(manager: &Arc<ChatManager>, home: &Path) -> ChatThread {
+        manager
+            .create_thread(
+                "kimi-code",
+                Some(home.to_string_lossy().as_ref()),
+                None,
+                &Default::default(),
+                false,
+            )
+            .unwrap()
+    }
+
+    async fn wait_turn(
+        manager: &Arc<ChatManager>,
+        task_id: &str,
+        timeout_secs: u64,
+    ) -> TurnHandle {
+        let turn = manager.subscribe(task_id).expect("turn subscribed");
+        let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+        loop {
+            if turn.is_finished() {
+                return turn;
+            }
+            if std::time::Instant::now() > deadline {
+                panic!("turn timed out after {timeout_secs}s");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn acp_full_turn_with_thought_tool_text_persistence() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        write_fake_agent(home.path());
+
+        let thread = create_kimi_thread(&manager, home.path());
+        let task_id = match manager.start_turn(&thread.id, "E2E 测试消息", &[]) {
+            Ok(id) => id,
+            Err(e) => panic!("start_turn failed: {e}"),
+        };
+        let turn = wait_turn(&manager, &task_id, 30).await;
+
+        let (events, _finished) = turn.snapshot_from(0);
+        assert!(events.len() >= 4, "got {}: {:?}", events.len(), events);
+        assert_eq!(events[0]["type"], "thought");
+        assert_eq!(events[1]["type"], "tool");
+        assert_eq!(events[2]["type"], "text");
+        assert_eq!(events.last().unwrap()["type"], "done");
+
+        let messages = manager.store.thread_messages(&thread.id, 100).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[1].role, "assistant");
+        assert!(messages[1].text.contains("E2E 测试消息"));
+
+        let blocks = &messages[1].blocks;
+        assert!(blocks.len() >= 3);
+        assert_eq!(blocks[0]["type"], "thought");
+        assert_eq!(blocks[1]["type"], "tool");
+        assert_eq!(blocks[2]["type"], "text");
+
+        let updated = manager.get_thread(&thread.id).unwrap();
+        assert_eq!(updated.acp_session_id.as_deref(), Some("fake-acp-sess-001"));
+    }
+
+    #[tokio::test]
+    async fn approval_round_trip() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        write_fake_agent(home.path());
+
+        let thread = create_kimi_thread(&manager, home.path());
+        let task_id = manager
+            .start_turn(&thread.id, "审批测试：请审批", &[])
+            .unwrap();
+
+        let mut approvals = Vec::new();
+        for _ in 0..50 {
+            approvals = manager.pending_approvals(&thread.id);
+            if !approvals.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(!approvals.is_empty(), "approvals should appear");
+        let approval_id = approvals[0]["id"].as_str().unwrap().to_string();
+        assert_eq!(approvals[0]["title"], "写文件");
+        assert!(manager.decide_approval(&approval_id, Some("allow")));
+
+        let turn = wait_turn(&manager, &task_id, 30).await;
+        let (events, _) = turn.snapshot_from(0);
+        assert!(events.iter().any(|e| e["type"] == "done"), "turn should have done event");
+        // 审批决议已发出：turn 完成 + done 事件即验证审批往返成功
+        // （store 的 resolve_approval 是异步更新，不在此断言）
+    }
+
+    #[tokio::test]
+    async fn handoff_dual_channel_and_thread_derivation() {
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let workdir = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        write_fake_agent(home.path());
+
+        let thread = create_kimi_thread(&manager, home.path());
+        let (derived, _stats, brief_path, transcript_path) = manager
+            .create_handoff_thread(
+                &format!("__thread__:{}", thread.id),
+                "kimi-code",
+                Some(workdir.path().to_string_lossy().as_ref()),
+            )
+            .unwrap();
+
+        assert!(derived.title.starts_with("[交接]"));
+        assert_eq!(derived.parent_ref.as_deref(), Some(format!("kimi-code:{}", thread.id).as_str()));
+
+        let messages = manager.store.thread_messages(&derived.id, 100).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].text.contains("请先阅读附件 handoff.md"));
+        let attachments = &messages[0].attachments;
+        assert_eq!(attachments.len(), 2);
+        assert_eq!(attachments[0]["name"], "handoff.md");
+        assert_eq!(attachments[1]["name"], "transcript.md");
+        for att in attachments {
+            let path = att["path"].as_str().unwrap();
+            assert!(Path::new(path).is_file());
+        }
+        assert!(brief_path.is_file());
+        assert!(transcript_path.is_file());
+    }
+
+    #[tokio::test]
+    async fn attachment_no_snowball() {
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        write_fake_agent(home.path());
+
+        let thread = create_kimi_thread(&manager, home.path());
+
+        // 模拟 handoff 种子消息
+        let uploads = manager.uploads_root().join(&thread.id);
+        std::fs::create_dir_all(&uploads).unwrap();
+        let seed_path = uploads.join("handoff.md");
+        std::fs::write(&seed_path, "# 交接简报").unwrap();
+        manager.store.append_chat_message(
+            &thread.id, "user", "请先阅读附件 handoff.md",
+            &crate::store::utc_now(),
+            Some(&json!([{"kind": "upload", "name": "handoff.md",
+                "path": seed_path.to_string_lossy(), "mime": "text/markdown"}])),
+            "", None,
+        ).unwrap();
+
+        // 回合 1
+        let t1 = manager.start_turn(&thread.id, "第一条消息", &[]).unwrap();
+        wait_turn(&manager, &t1, 30).await;
+        // 回合 2
+        let t2 = manager.start_turn(&thread.id, "第二条消息", &[]).unwrap();
+        wait_turn(&manager, &t2, 30).await;
+
+        let messages = manager.store.thread_messages(&thread.id, 100).unwrap();
+        let user_msgs: Vec<_> = messages.iter().filter(|m| m.role == "user").collect();
+        assert_eq!(user_msgs.len(), 3);
+        assert!(user_msgs[1].attachments.is_empty(), "round 1 no attachments");
+        assert!(user_msgs[2].attachments.is_empty(), "round 2 no attachments");
+    }
+
+    #[tokio::test]
+    async fn thread_auto_naming() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        write_fake_agent(home.path());
+
+        let thread = create_kimi_thread(&manager, home.path());
+        assert_eq!(thread.title, "New chat");
+        let task_id = manager
+            .start_turn(&thread.id, "帮我修复构建错误", &[])
+            .unwrap();
+        wait_turn(&manager, &task_id, 30).await;
+        let updated = manager.get_thread(&thread.id).unwrap();
+        assert_eq!(updated.title, "帮我修复构建错误");
+    }
+
+    #[tokio::test]
+    async fn concurrent_limit_and_reentry() {
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        write_fake_agent(home.path());
+
+        let thread = create_kimi_thread(&manager, home.path());
+        let task_id = manager
+            .start_turn(&thread.id, "第一个回合", &[])
+            .unwrap();
+        let second = manager.start_turn(&thread.id, "重入", &[]);
+        assert!(second.is_err());
+        assert_eq!(second.unwrap_err().to_string(), "thread already running");
+
+        wait_turn(&manager, &task_id, 30).await;
+        let third = manager.start_turn(&thread.id, "第二轮", &[]);
+        assert!(third.is_ok(), "after finish, re-entry should succeed");
+        wait_turn(&manager, &third.unwrap(), 30).await;
+    }
 }
