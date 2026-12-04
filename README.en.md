@@ -51,6 +51,20 @@ Data paths: Windows/macOS locations for the open-source CLIs are confirmed from 
 
 Requires Python ≥ 3.10 and Linux for the inotify live updates (other platforms degrade to polling). **Zero third-party runtime dependencies** — standard library only.
 
+### Single-file launcher (PyApp; recommended if you don't want to manage Python)
+
+Download the launcher for your platform from [GitHub Releases](https://github.com/fwt11/session_trail/releases)
+(`session-trail-linux-x64` / `-linux-arm64` / `-macos-x64` / `-macos-arm64` / `-windows-x64.exe`),
+`chmod +x` it and run. The first run downloads a bundled CPython runtime (~40MB) and installs
+session-trail from PyPI into a launcher-managed isolated environment; after that every start is
+instant and you never touch venv/pip.
+
+- Upgrades: the tray menu or `session-trail update` detects PyApp and runs `<launcher> self update`;
+- The Linux tray window still needs system GI bindings (the tray prints the `apt install` command when missing);
+- For offline/air-gapped environments use the pip channel below.
+
+### pip / source
+
 ```bash
 pip install session-trail
 ```

@@ -673,7 +673,7 @@ jobs:
               _upd.write_cache(Path(tmp), None, error="HTTPError")
               assert _upd.read_cache(Path(tmp))["error"] == "HTTPError"  # 网络失败可诊断
           _plan = _upd.upgrade_plan()
-          assert _plan is None or (_plan["kind"] in ("pip", "pipx") and _plan["cmd"])
+          assert _plan is None or (_plan["kind"] in ("pip", "pipx", "pyapp") and _plan["cmd"])
           from unittest import mock
           # 9a) PEP 668 检测：stdlib/EXTERNALLY-MANAGED 对系统 Python 生效，但 venv 不受基环境标记阻拦
           with tempfile.TemporaryDirectory() as tmp:
@@ -750,6 +750,19 @@ jobs:
                   assert _upd._installing_pip_command() == [
                       str(sibling_pip), "install", "--upgrade", "session-trail",
                   ]
+          # 9c) PyApp 启动器：升级走 self update 且优先于 pip/pipx；PYAPP=1（无 PASS_LOCATION）诚实降级
+          with tempfile.TemporaryDirectory() as tmp:
+              launcher = Path(tmp) / "session-trail-launcher"
+              launcher.write_text("", encoding="utf-8")
+              with mock.patch.dict(os.environ, {"PYAPP": str(launcher)}, clear=False):
+                  assert _upd.upgrade_plan() == {
+                      "kind": "pyapp",
+                      "cmd": [str(launcher), "self", "update"],
+                  }
+                  assert "self update" in _upd.manual_hint()
+              with mock.patch.dict(os.environ, {"PYAPP": "1"}, clear=False):
+                  assert _upd.upgrade_plan() is None
+                  assert "self update" in _upd.manual_hint()
 
           # 10) 桌面启动 PATH 补全
           from session_trail.pathenv import augment_process_path

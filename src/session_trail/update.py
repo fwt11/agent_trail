@@ -7,9 +7,9 @@
 - 升级必须由用户显式触发（托盘菜单 / `session-trail update`），不做静默
   自动更新——适配器在追赶各 agent 的数据格式，静默升级可能在用户不知情
   时改变行为
-- 升级只面向本包实际所在的非系统环境（pipx / venv / 可写用户环境）；
-  托盘借系统 Python 跑 GTK 时透传原解释器身份，绝不向系统受管环境
-  （PEP 668）或不可写系统目录执行/提示 pip install
+- 升级只面向本包实际所在的非系统环境（PyApp 启动器 / pipx / venv / 可写
+  用户环境）；托盘借系统 Python 跑 GTK 时透传原解释器身份，绝不向系统
+  受管环境（PEP 668）或不可写系统目录执行/提示 pip install
 """
 
 from __future__ import annotations
@@ -159,6 +159,28 @@ def _is_pipx() -> bool:
         shutil.which("session-trail"),
     )
     return any(_path_in_pipx(item) for item in candidates)
+
+
+def _pyapp_launcher() -> Path | None:
+    """PyApp 启动器可执行文件路径；不在 PyApp 环境时返回 None。
+
+    PyApp 运行时向子进程注入 PYAPP（默认值恒为 1）；本项目的启动器以
+    PYAPP_PASS_LOCATION=true 构建，使 PYAPP 携带启动器自身路径——
+    `self update` 必须在启动器本体上执行。
+    """
+    raw = os.environ.get("PYAPP", "")
+    if not raw:
+        return None
+    path = Path(raw)
+    return path if path.is_file() else None
+
+
+def _pyapp_self_update_cmd() -> list[str] | None:
+    self_cmd = os.environ.get("PYAPP_COMMAND_NAME") or "self"  # 命令组名由启动器经 PYAPP_COMMAND_NAME 暴露
+    launcher = _pyapp_launcher()
+    if launcher is None:
+        return None
+    return [str(launcher), self_cmd, "update"]
 
 
 def _externally_managed() -> bool:
@@ -320,6 +342,15 @@ def _installing_pip_command() -> list[str] | None:
 
 def upgrade_plan() -> dict | None:
     """返回升级命令计划；None 表示该环境无法自升级（附手动提示）。"""
+    pyapp_cmd = _pyapp_self_update_cmd()
+    if pyapp_cmd is not None:
+        # PyApp 优先于一切 pip/pipx/原解释器分支：托盘重执行（os.execv）会
+        # 继承 PYAPP，PyApp 托管的 venv 必须经启动器 self update 维护
+        return {"kind": "pyapp", "cmd": pyapp_cmd}
+    if os.environ.get("PYAPP"):
+        # 处于 PyApp 环境但拿不到启动器路径（非本项目 PASS_LOCATION 构建）：
+        # 不允许 pip 直改 PyApp 托管的 venv，诚实降级为手动提示
+        return None
     if _is_pipx() and shutil.which("pipx"):
         return {"kind": "pipx", "cmd": ["pipx", "upgrade", PACKAGE]}
     pip_cmd = _installing_pip_command()
@@ -329,6 +360,11 @@ def upgrade_plan() -> dict | None:
 
 
 def manual_hint() -> str:
+    pyapp_cmd = _pyapp_self_update_cmd()
+    if pyapp_cmd is not None:
+        return " ".join(pyapp_cmd)
+    if os.environ.get("PYAPP"):
+        return "通过 PyApp 启动器执行 self update（如 <启动器路径> self update）"
     if _is_pipx():
         return "pipx upgrade session-trail"
     origin_py = os.environ.get("SESSION_TRAIL_ORIGIN_PYTHON")

@@ -106,3 +106,12 @@
   section-8 断言用 tempfile 路径 + `Path.as_uri()` 对齐、handoff 段回合测试挪进 posix 守卫、持有
   SQLite 的 with 块加 `ignore_cleanup_errors=True`（Windows 删打开中的文件会掩盖真实错误）。全矩阵
   （ubuntu 3.10/3.13 + windows 3.13 + macos 3.13）首次全绿于 019fc05。
+- 2026-12-04 PyApp 单文件启动器作为 Python 版独立分发渠道（与 Rust/Tauri 桌面版 M3 的 deb/AppImage +
+  tauri-plugin-updater 并存：前者面向 Python 版 CLI/托盘用户，后者面向 Rust 桌面版）。机制要点：
+  本项目启动器以 PYAPP_PASS_LOCATION=true 构建，使运行时注入的 PYAPP 变量携带启动器可执行文件路径
+  （默认只注入 1），session_trail.update 的 `_pyapp_launcher()` 据此生成 `<启动器> self update`
+  升级命令（PYAPP=1 无路径时不许 pip 直改 PyApp 托管的 venv，诚实降级）；构建时 PYAPP_PROJECT_VERSION
+  只管首次安装，self update 从 PyPI 取最新，启动器二进制与版本无关，版本更新仍走既有 tag→PyPI 流水线；
+  publish.yml launchers job（linux x64/arm64、macos x64/arm64、windows x64）needs publish（首次引导
+  从 PyPI 装包必须等发布成功）+ release-assets 挂 GitHub Release。升级 pyapp 本体时把 workflow 的
+  PYAPP_SOURCE_URL 换成钉住的版本号，避免 latest 漂移。

@@ -52,6 +52,19 @@
 
 要求：Python ≥ 3.10，Linux（inotify 实时监控为 Linux 特性，其余平台自动退化为轮询）。**零第三方运行时依赖**，纯标准库。
 
+### 单文件启动器（PyApp，不想配置 Python 环境的推荐方式）
+
+从 [GitHub Releases](https://github.com/fwt11/session_trail/releases) 下载对应平台的启动器
+（`session-trail-linux-x64` / `-linux-arm64` / `-macos-x64` / `-macos-arm64` / `-windows-x64.exe`），
+`chmod +x` 后直接运行。首次运行会下载内置 CPython 运行时（约 40MB）并从 PyPI 把
+session-trail 安装进它自管理的隔离环境，之后每次启动直达，用户全程不碰 venv/pip。
+
+- 升级：托盘菜单「升级」或 `session-trail update` 会自动识别 PyApp 并执行 `<启动器> self update`；
+- Linux 托盘窗口仍需系统 GI 绑定（缺库时托盘会提示 `apt install` 命令）；
+- 离线/内网环境请改用下方 pip 渠道。
+
+### pip / 源码
+
 ```bash
 pip install session-trail
 ```
