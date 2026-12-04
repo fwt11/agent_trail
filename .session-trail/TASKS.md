@@ -19,4 +19,7 @@
 - [x] 修复 `session_trail.__version__` 硬编码 `0.1.0`：与 `update.current_version()` 统一从 `pyproject.toml` / `importlib.metadata` 解析（2026-12-03，随 v0.9.9 发布）
 - [x] 换 Agent 后新 agent 失忆（外部用户截图报告）：交接提示语只落库不发模型 + 附件路径只在 resource_link 被 minimal ACP agent 丢弃——`_content_blocks` 补 `[附件文件]` 路径文本块、`start_turn` 并入全部交接提示语（2026-12-03，随 v0.9.10 发布）
 - [x] CI workbench 长期红修复（11-29 起 runner 上全败、无人察觉）：断言随 v0.9.10 块布局更新 + 换 Agent 交接回归段 + 全局 CLI stub + codex 段钉死 one-shot（runner 的 npx 让 codex builder 走真 ACP 桥）+ Windows 可移植性（section-8 路径、handoff 回合守卫、temp 清理容错）+ 失败日志推送通道；2026-12-03 全矩阵（ubuntu 3.10/3.13、windows、macos）首次全绿（019fc05）
+- [x] PyApp 单文件启动器独立分发：升级链识别 PYAPP 注入（启动器以 PYAPP_PASS_LOCATION 构建携带自身路径）
+  走 `<启动器> self update`，PYAPP=1 无路径诚实降级不许 pip 直改 PyApp venv；publish.yml launchers job
+  （linux x64/arm64、macos x64/arm64、windows x64）+ release-assets 挂 Release + README 安装章节（2026-12-04，随 v0.9.12 发布）
 - [ ] 处理源会话遗留的 6 条待办（详见交接简报）（来自 zcode 交接）

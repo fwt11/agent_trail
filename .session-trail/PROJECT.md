@@ -34,4 +34,6 @@
 - 2026-12-03：v0.9.10 发布（换 Agent 交接失忆修复：交接提示语并入发往 agent 的 prompt、附件路径以纯文本 `[附件文件]` 块随 resource_link 双通道下发，外部用户实测复现的失忆问题）。
 - 2026-12-03：CI 全矩阵首次全绿（11-29 起 20+ 次全败→修复：CLI stub + codex one-shot 钉死 + Windows 可移植性 + 失败日志分支通道），Linux 的 workbench 段新增换 Agent 交接回归断言。
 - 2026-12-03：v0.9.11 发布（CI 加固全部随版：回归断言、stub、可移植性、失败诊断通道；产品代码与 v0.9.10 一致）。
+- 2026-12-04：v0.9.12 发布（PyApp 单文件启动器独立分发：升级链识别 PyApp 走 `<启动器> self update`，
+  publish.yml tag 触发 5 平台启动器构建挂 GitHub Release，README 安装章节）。
 - 等待新的产品反馈。
