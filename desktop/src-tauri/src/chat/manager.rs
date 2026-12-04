@@ -1517,6 +1517,333 @@ impl ChatManager {
         client.reply_permission(request_id, outcome).await;
     }
 
+    // ---- handoff / overlay ----
+
+    pub fn create_handoff_thread(
+        &self,
+        source_session: &str,
+        target_source: &str,
+        workdir: Option<&str>,
+    ) -> Result<(ChatThread, Value, PathBuf, PathBuf), ChatError> {
+        let backend = self.backend(target_source)?;
+        if backend.resolve_executable().is_none() {
+            return Err(ChatError(format!("{} not found", backend.executable)));
+        }
+        #[allow(unused_assignments)]
+        let mut parent_ref: Option<String> = None;
+        #[allow(unused_assignments)]
+        let mut base_title: Option<String> = None;
+        let mut workdir = workdir.map(String::from);
+        let result: crate::handoff::HandoffResult;
+        let mut session: Option<crate::models::ActivitySession> = None;
+        if source_session.contains(':') {
+            let (source, session_id) = source_session.split_once(':').unwrap();
+            if source == "__thread__" {
+                let thread = self.get_thread(session_id)?;
+                parent_ref = Some(format!("{}:{}", thread.source, thread.id));
+                if workdir.is_none() {
+                    workdir = Some(thread.workdir.clone());
+                }
+                result = crate::handoff::build_handoff_from_thread(&self.store, &thread, target_source);
+                base_title = if thread.title.is_empty() {
+                    Some("对话线程".to_string())
+                } else {
+                    Some(thread.title.clone())
+                };
+            } else {
+                let session_result = self
+                    .store
+                    .get_session(source, session_id)
+                    .map_err(|error| ChatError(error.to_string()))?
+                    .ok_or_else(|| ChatError("session not found".to_string()))?;
+                parent_ref = Some(format!("{source}:{session_id}"));
+                if workdir.is_none() {
+                    workdir = Some(session_result.workdir.clone());
+                }
+                result = crate::handoff::build_handoff(
+                    &self.store,
+                    &self.adapters_list(),
+                    &session_result,
+                    target_source,
+                    None,
+                    None,
+                    None,
+                );
+                base_title = session_result
+                    .title
+                    .clone()
+                    .or_else(|| {
+                        Some(format!(
+                            "{} 会话 {}",
+                            session_result.source,
+                            session_result.session_id.chars().take(12).collect::<String>()
+                        ))
+                    });
+                session = Some(session_result);
+            }
+        } else {
+            return Err(ChatError("invalid source session".to_string()));
+        }
+        let directory = match &workdir {
+            Some(dir) => expand_user(dir),
+            None => dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
+        };
+        if !directory.is_dir() {
+            return Err(ChatError("workdir does not exist".to_string()));
+        }
+        let title_text = format!(
+            "[交接] {}",
+            base_title.unwrap_or_else(|| "未命名任务".to_string())
+        );
+        let title: String = title_text.chars().take(TITLE_MAX_CHARS).collect();
+        let now = crate::store::utc_now();
+        let thread = ChatThread {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            source: target_source.to_string(),
+            title,
+            workdir: directory.to_string_lossy().into_owned(),
+            created_at: now.clone(),
+            updated_at: now,
+            session_ref: None,
+            mode: None,
+            model: None,
+            thinking: None,
+            acp_session_id: None,
+            config: Default::default(),
+            parent_ref,
+            overlay_ref: String::new(),
+        };
+        self.store
+            .create_thread(&thread)
+            .map_err(|error| ChatError(error.to_string()))?;
+
+        let uploads = self.uploads_root().join(&thread.id);
+        std::fs::create_dir_all(&uploads).map_err(|error| ChatError(error.to_string()))?;
+        let brief_path = uploads.join("handoff.md");
+        let transcript_path = uploads.join("transcript.md");
+        std::fs::write(&brief_path, &result.brief).map_err(|error| ChatError(error.to_string()))?;
+        std::fs::write(&transcript_path, &result.transcript)
+            .map_err(|error| ChatError(error.to_string()))?;
+
+        // 项目记忆三件套：交接驱动初始化（不覆盖已有）+ TASKS 追加
+        let mut memory_created: Vec<String> = Vec::new();
+        if self.memory_enabled && session.is_some() {
+            let created_paths = crate::project_memory::initialize_memory(
+                &directory,
+                &format!(
+                    "{} {}",
+                    session.as_ref().unwrap().source,
+                    session.as_ref().unwrap().session_id.chars().take(12).collect::<String>()
+                ),
+                &result.brief,
+            );
+            memory_created = created_paths
+                .iter()
+                .map(|path| {
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                })
+                .collect();
+            crate::project_memory::sync_native_memory(&directory);
+            if let Some(todos) = result.stats.get("todos").and_then(Value::as_i64) {
+                if todos > 0 {
+                    crate::project_memory::append_task_notes(
+                        &directory,
+                        &[format!("处理源会话遗留的 {todos} 条待办（详见交接简报）")],
+                        &session.as_ref().unwrap().source,
+                    );
+                }
+            }
+        }
+
+        let prompt = "这是一个从其他 agent 交接过来的任务。请先阅读附件 handoff.md（交接简报）了解任务背景与待办，需要细节时阅读 transcript.md（全量对话记录）。然后检查工作区当前状态，按待办继续推进。";
+        let attachments = json!([
+            {"kind": "upload", "name": "handoff.md", "path": brief_path.to_string_lossy(), "mime": "text/markdown"},
+            {"kind": "upload", "name": "transcript.md", "path": transcript_path.to_string_lossy(), "mime": "text/markdown"},
+        ]);
+        let _ = self.store.append_chat_message(
+            &thread.id,
+            "user",
+            prompt,
+            &crate::store::utc_now(),
+            Some(&attachments),
+            "",
+            None,
+        );
+        let mut stats = result.stats.as_object().cloned().unwrap_or_default();
+        stats.insert(
+            "memory_created".to_string(),
+            json!(memory_created),
+        );
+        Ok((thread, Value::Object(stats), brief_path, transcript_path))
+    }
+
+    pub fn create_overlay_thread(
+        &self,
+        target_source: &str,
+        workdir: Option<&str>,
+        layers: Option<Vec<Value>>,
+        title: Option<&str>,
+    ) -> Result<(ChatThread, Value, PathBuf), ChatError> {
+        self.backend(target_source)?;
+        let directory = match workdir {
+            Some(dir) => expand_user(dir),
+            None => dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
+        };
+        if !directory.is_dir() {
+            return Err(ChatError("workdir does not exist".to_string()));
+        }
+        let layers = match layers {
+            Some(layers) if !layers.is_empty() => layers,
+            _ => crate::handoff::auto_layers(&self.store, target_source, &directory.to_string_lossy()),
+        };
+        let layers: Vec<Value> = layers
+            .into_iter()
+            .filter(|layer| {
+                matches!(
+                    layer.get("kind").and_then(Value::as_str),
+                    Some("session") | Some("thread")
+                )
+            })
+            .collect();
+        if layers.is_empty() {
+            return Err(ChatError("no underlay layers for this workdir".to_string()));
+        }
+        let (markdown, stats) = crate::handoff::build_overlay(
+            &self.store,
+            &self.adapters_list(),
+            &layers,
+            &directory.to_string_lossy(),
+            target_source,
+        );
+        let primary = &layers[0];
+        let parent_ref = if primary.get("kind").and_then(Value::as_str) == Some("session") {
+            Some(format!(
+                "{}:{}",
+                primary.get("source").and_then(Value::as_str).unwrap_or(""),
+                primary.get("session_id").and_then(Value::as_str).unwrap_or("")
+            ))
+        } else {
+            None
+        };
+        let now = crate::store::utc_now();
+        let base_title = title
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or("项目视图")
+            .to_string();
+        let overlay_json = serde_json::to_string(&json!({
+            "layers": layers,
+            "materialized_at": stats.get("as_of"),
+        }))
+        .unwrap_or_default();
+        let full_title = format!("[视图] {base_title}");
+        let thread = ChatThread {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            source: target_source.to_string(),
+            title: full_title.chars().take(TITLE_MAX_CHARS).collect(),
+            workdir: directory.to_string_lossy().into_owned(),
+            created_at: now.clone(),
+            updated_at: now,
+            session_ref: None,
+            mode: None,
+            model: None,
+            thinking: None,
+            acp_session_id: None,
+            config: Default::default(),
+            parent_ref,
+            overlay_ref: overlay_json,
+        };
+        self.store
+            .create_thread(&thread)
+            .map_err(|error| ChatError(error.to_string()))?;
+
+        let uploads = self.uploads_root().join(&thread.id);
+        std::fs::create_dir_all(&uploads).map_err(|error| ChatError(error.to_string()))?;
+        let overlay_path = uploads.join("overlay-context.md");
+        std::fs::write(&overlay_path, &markdown).map_err(|error| ChatError(error.to_string()))?;
+
+        if self.memory_enabled {
+            crate::project_memory::initialize_memory(
+                &directory,
+                "会话视图",
+                &markdown.chars().take(400).collect::<String>(),
+            );
+            crate::project_memory::sync_native_memory(&directory);
+        }
+
+        let prompt = "你接手了本项目。请先阅读附件 overlay-context.md（会话视图）：其中是其他助手此前在本项目的历史对话，把它们当作自己的工作经历来理解。然后检查工作区当前状态，继续推进。";
+        let attachments = json!([
+            {"kind": "upload", "name": "overlay-context.md", "path": overlay_path.to_string_lossy(), "mime": "text/markdown"},
+        ]);
+        let _ = self.store.append_chat_message(
+            &thread.id,
+            "user",
+            prompt,
+            &crate::store::utc_now(),
+            Some(&attachments),
+            "",
+            None,
+        );
+        Ok((thread, stats, overlay_path))
+    }
+
+    pub fn refresh_overlay(&self, thread_id: &str) -> Result<Value, ChatError> {
+        let thread = self.get_thread(thread_id)?;
+        if thread.overlay_ref.is_empty() {
+            return Err(ChatError("overlay not found".to_string()));
+        }
+        let Ok(ref_json) = serde_json::from_str::<Value>(&thread.overlay_ref) else {
+            return Err(ChatError("overlay ref corrupted".to_string()));
+        };
+        let layers: Vec<Value> = ref_json
+            .get("layers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|layer| {
+                matches!(
+                    layer.get("kind").and_then(Value::as_str),
+                    Some("session") | Some("thread")
+                )
+            })
+            .collect();
+        if layers.is_empty() {
+            return Err(ChatError("overlay has no layers".to_string()));
+        }
+        let (markdown, stats) = crate::handoff::build_overlay(
+            &self.store,
+            &self.adapters_list(),
+            &layers,
+            &thread.workdir,
+            &thread.source,
+        );
+        let uploads = self.uploads_root().join(thread_id);
+        std::fs::create_dir_all(&uploads).map_err(|error| ChatError(error.to_string()))?;
+        let overlay_path = uploads.join("overlay-context.md");
+        std::fs::write(&overlay_path, &markdown).map_err(|error| ChatError(error.to_string()))?;
+        self.store
+            .set_thread_overlay(thread_id, Some(&serde_json::to_string(&json!({
+                "layers": layers,
+                "materialized_at": stats.get("as_of"),
+            })).unwrap_or_default()))
+            .map_err(|error| ChatError(error.to_string()))?;
+        Ok(stats)
+    }
+
+    /// collect_underlay：给 /api/chat/thread 端点使用
+    #[allow(dead_code)] // chat_thread M2-7 接入
+    pub fn collect_underlay(&self, layers: &[Value], workdir: &str) -> Vec<Value> {
+        let adapters = self.adapters_list();
+        crate::handoff::collect_underlay(&self.store, &adapters, layers, workdir)
+    }
+
+    fn adapters_list(&self) -> Vec<std::sync::Arc<dyn crate::adapters::Adapter>> {
+        crate::adapters::default_adapters(&dirs::home_dir().unwrap_or_default())
+    }
+
     // ---- 预建会话 ----
 
     pub fn prefetch_session(&self, source: &str) {

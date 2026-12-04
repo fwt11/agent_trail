@@ -6,7 +6,7 @@
 //! - FTS5 缺失（rusqlite bundled 自带，通常可用）降级 LIKE 扫描
 //! - 聊天表建 schema 但 CRUD 归 M2（当前 M1 不触碰聊天数据）
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use chrono::{SecondsFormat, Utc};
@@ -46,6 +46,7 @@ const COLUMNS: &[&str] = &[
 pub struct Store {
     connection: Mutex<Connection>,
     fts_available: bool,
+    path_value: Option<PathBuf>,
 }
 
 impl Store {
@@ -58,6 +59,7 @@ impl Store {
         let mut store = Store {
             connection: Mutex::new(connection),
             fts_available: false,
+            path_value: Some(path.to_path_buf()),
         };
         store.create_schema()?;
         Ok(store)
@@ -71,6 +73,7 @@ impl Store {
         let mut store = Store {
             connection: Mutex::new(connection),
             fts_available: false,
+            path_value: Some(path.to_path_buf()),
         };
         store.fts_available = store.try_create_fts_probe();
         Ok(store)
@@ -560,6 +563,10 @@ impl Store {
             Some(row) => Ok(row?),
             None => Ok(None),
         }
+    }
+
+    pub fn path(&self) -> Option<PathBuf> {
+        self.path_value.clone()
     }
 
     pub fn session_count(&self) -> Result<i64, rusqlite::Error> {

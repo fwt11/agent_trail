@@ -45,6 +45,11 @@ pub fn run_gui() {
                 api.prevent_close();
                 let _ = window.hide();
             }
+            // Tauri 原生 drag-drop → 前端 sessionTrailNativeDrop 钩子
+            // （WebKitGTK drop 事件 files 为空——Python 桥的教训）
+            if let WindowEvent::DragDrop(drag_drop) = event {
+                handle_drag_drop(window.app_handle(), drag_drop);
+            }
         })
         .run(tauri::generate_context!())
         .expect("tauri 应用运行失败");
@@ -354,6 +359,38 @@ fn detect_locale() -> std::ffi::OsString {
     std::ffi::OsString::from("zh-CN")
 }
 
+/// Tauri 原生 drag-drop → 前端 sessionTrailNativeDrop 钩子
+/// （WebKitGTK drop 事件不给本机文件——Python GTK→JS 桥的等价替代）
+fn handle_drag_drop(handle: &tauri::AppHandle, drag_drop: &tauri::DragDropEvent) {
+    use tauri::DragDropEvent;
+    let Some(webview) = handle.get_webview_window("main") else {
+        return;
+    };
+    match drag_drop {
+        DragDropEvent::Drop { paths, .. } => {
+            let items: Vec<String> = paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect();
+            let folders: Vec<String> = paths
+                .iter()
+                .filter(|path| path.is_dir())
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect();
+            let data = serde_json::json!({"paths": items, "folders": folders});
+            let script = format!(
+                "window.sessionTrailNativeDrop && window.sessionTrailNativeDrop({});",
+                serde_json::to_string(&data).unwrap_or_default()
+            );
+            let _ = webview.eval(&script);
+        }
+        DragDropEvent::Leave => {
+            let _ = webview.eval("window.sessionTrailDragReset && window.sessionTrailDragReset();");
+        }
+        _ => {}
+    }
+}
+
 pub fn show_main_window(handle: &AppHandle) {
     if let Some(window) = handle.get_webview_window("main") {
         let _ = window.show();
@@ -380,6 +417,7 @@ fn open_main_window(handle: &AppHandle, url: &str) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(handle, "main", WebviewUrl::External(parsed))
         .title("Agent 足迹")
         .inner_size(1280.0, 820.0)
+        .initialization_script("window.__sessionTrailNativeDnd = true;")
         .on_navigation(|url| {
             // 导航守卫：仅放行回环地址与 about（对齐 Python decide-policy）
             let host = url.host_str().unwrap_or("");

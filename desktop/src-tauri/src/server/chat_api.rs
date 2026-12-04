@@ -671,3 +671,102 @@ fn json_response(body: Value) -> Response {
     super::embed::apply_security_headers(response.headers_mut());
     response
 }
+
+
+/// POST /api/chat/handoff：从源会话/线程生成交接文档并派生新线程
+pub async fn chat_handoff(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(chat) = state.runtime.chat.as_ref() else {
+        return chat_unavailable();
+    };
+    let Ok(payload) = payload_object(&body) else {
+        return invalid_request();
+    };
+    let Ok(source_session) = str_field(payload, "source_session", 1100) else {
+        return invalid_request();
+    };
+    let Ok(target_source) = str_field(payload, "target_source", 100) else {
+        return invalid_request();
+    };
+    let workdir = match optional_str_field(payload, "workdir", 1000) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match chat.create_handoff_thread(source_session, target_source, workdir) {
+        Ok((thread, stats, brief_path, transcript_path)) => {
+            let mut response = Json(serde_json::json!({
+                "thread": serde_json::to_value(thread).unwrap_or(Value::Null),
+                "stats": stats,
+                "brief_path": brief_path.to_string_lossy(),
+                "transcript_path": transcript_path.to_string_lossy(),
+            }))
+                .into_response();
+            super::embed::apply_security_headers(response.headers_mut());
+            response
+        }
+        Err(error) => chat_error(&error.to_string()),
+    }
+}
+
+/// POST /api/chat/overlay：会话视图
+pub async fn chat_overlay(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(chat) = state.runtime.chat.as_ref() else {
+        return chat_unavailable();
+    };
+    let Ok(payload) = payload_object(&body) else {
+        return invalid_request();
+    };
+    let Ok(target_source) = str_field(payload, "target_source", 100) else {
+        return invalid_request();
+    };
+    let Ok(workdir) = str_field(payload, "workdir", 1000) else {
+        return invalid_request();
+    };
+    let layers = payload.get("layers").and_then(Value::as_array).cloned();
+    let title = match optional_str_field(payload, "title", 100) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match chat.create_overlay_thread(target_source, Some(workdir), layers, title) {
+        Ok((thread, stats, overlay_path)) => {
+            let mut response = Json(serde_json::json!({
+                "thread": serde_json::to_value(thread).unwrap_or(Value::Null),
+                "stats": stats,
+                "overlay_path": overlay_path.to_string_lossy(),
+            }))
+                .into_response();
+            super::embed::apply_security_headers(response.headers_mut());
+            response
+        }
+        Err(error) => chat_error(&error.to_string()),
+    }
+}
+
+/// POST /api/chat/overlay/refresh：重新物化视图底层
+pub async fn chat_overlay_refresh(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(chat) = state.runtime.chat.as_ref() else {
+        return chat_unavailable();
+    };
+    let Ok(payload) = payload_object(&body) else {
+        return invalid_request();
+    };
+    let Ok(thread_id) = str_field(payload, "thread_id", 128) else {
+        return invalid_request();
+    };
+    match chat.refresh_overlay(thread_id) {
+        Ok(stats) => {
+            let mut response = Json(serde_json::json!({ "stats": stats })).into_response();
+            super::embed::apply_security_headers(response.headers_mut());
+            response
+        }
+        Err(error) => chat_error(&error.to_string()),
+    }
+}
