@@ -1,6 +1,6 @@
 [package]
 name = "session-trail-desktop"
-version = "0.2.3"
+version = "0.2.4"
 description = "Agent 足迹 — 跨 Agent 工作足迹时间线（Tauri 桌面版）"
 edition = "2021"
 rust-version = "1.77"

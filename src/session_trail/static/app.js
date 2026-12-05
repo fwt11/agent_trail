@@ -1750,7 +1750,11 @@ async function selectThread(threadId) {
     ...underlay.map((item) => ({ ...item, kind: "underlay", ts: item.timestamp || "" })),
     ...result.messages.map((item) => ({ ...item, kind: "own", ts: item.created_at || "" })),
   ].sort((a, b) => {
-    if (a.ts !== b.ts) return a.ts < b.ts ? -1 : 1;
+    // 按真实时刻比较（Date.parse 容忍 +00:00/+08:00 混排）；
+    // 字符串比较会被非 UTC 时区的时间戳打乱顺序
+    const at = Date.parse(a.ts) || 0;
+    const bt = Date.parse(b.ts) || 0;
+    if (at !== bt) return at < bt ? -1 : 1;
     return a.kind === "underlay" ? -1 : 1;
   });
   let dividerDone = !underlay.length;
