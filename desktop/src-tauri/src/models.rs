@@ -164,7 +164,7 @@ pub struct ChatMessage {
 }
 
 /// models.SessionFilter
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct SessionFilter {
     #[serde(default)]
     pub since: Option<String>,
@@ -180,6 +180,22 @@ pub struct SessionFilter {
     pub limit: i64,
     #[serde(default)]
     pub offset: i64,
+}
+
+// 手写 Default：limit 须与 serde 默认一致（200）；derive(Default) 会给 0，
+// 导致 LIMIT 0 查空——Python SessionFilter() 的默认即 200。
+impl Default for SessionFilter {
+    fn default() -> Self {
+        Self {
+            since: None,
+            until: None,
+            sources: Vec::new(),
+            workdir: None,
+            query: None,
+            limit: default_limit(),
+            offset: 0,
+        }
+    }
 }
 
 fn default_limit() -> i64 {
