@@ -54,6 +54,8 @@ struct Inner {
     on_update: Mutex<Option<UpdateCallback>>,
     session_id: Mutex<Option<String>>,
     resumed_fallback: AtomicBool,
+    /// 本客户端进程是否成功完成过至少一次 prompt（新客户端首回合按恢复注入处理）
+    completed_turn: AtomicBool,
     config_options: Mutex<Vec<Value>>,
     modes: Mutex<Option<Value>>,
     permission_reply: mpsc::UnboundedSender<(i64, Value)>,
@@ -111,6 +113,7 @@ impl AcpClient {
             events: event_tx,
             session_id: Mutex::new(None),
             resumed_fallback: AtomicBool::new(false),
+            completed_turn: AtomicBool::new(false),
             config_options: Mutex::new(Vec::new()),
             modes: Mutex::new(None),
             on_update: Mutex::new(None),
@@ -512,6 +515,7 @@ impl AcpClient {
                 detail.chars().take(200).collect::<String>()
             )));
         }
+        self.0.completed_turn.store(true, Ordering::SeqCst);
         Ok(response
             .get("result")
             .and_then(|result| result.get("stopReason"))
@@ -617,6 +621,13 @@ impl AcpClient {
 
     pub fn resumed_fallback(&self) -> bool {
         self.0.resumed_fallback.load(Ordering::SeqCst)
+    }
+
+    /// 新客户端（进程刚起、尚未成功完成过任何 prompt）的恢复注入依据：
+    /// session/load 报成功不代表真的恢复了上下文（如 minimax 返回 ok 但给空会话），
+    /// 首回合宁可冗余注入 thread-history 也不能让 agent 裸奔。
+    pub fn has_completed_turn(&self) -> bool {
+        self.0.completed_turn.load(Ordering::SeqCst)
     }
 }
 

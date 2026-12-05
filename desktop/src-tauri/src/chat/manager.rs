@@ -2195,6 +2195,12 @@ async fn run_acp_turn(
         || session_changed
         || (resumed_ref.is_none()
             && !already_has_history_seed
+            && manager.has_prior_conversation(&thread_id, true))
+        // 新客户端进程的首回合：session/load 报成功不代表真恢复了上下文
+        // （有的 agent 返回 ok 却给空会话）——有历史就注入，宁冗余勿裸奔
+        || (resumed_ref.is_some()
+            && !client.has_completed_turn()
+            && !already_has_history_seed
             && manager.has_prior_conversation(&thread_id, true));
 
     // 原生会话真失效而新开空白会话时，把本线程已有对话注入 thread-history.md
@@ -2205,8 +2211,8 @@ async fn run_acp_turn(
             .unwrap_or_default();
         let hist_att = manager.write_thread_history(&thread_id, &messages, true);
         let recovered_prompt = format!(
-            "（系统提示：原底层会话已断开并新建会话。请先阅读附件 thread-history.md \
-             了解此前已进行的对话进展，再回答用户下面这条追问，不要从头重复已完成的工作。）\n\n{prompt}"
+            "（系统提示：请先阅读附件 thread-history.md 了解此前已进行的对话进展，\
+             再回答用户下面这条追问，不要从头重复已完成的工作。）\n\n{prompt}"
         );
         match hist_att {
             Some(path) => {
@@ -3147,5 +3153,78 @@ loop()
         assert_eq!(rows.len(), 1, "终写不得另起新行");
         assert_eq!(rows[0].id, checkpoint_id, "终写应复用 checkpoint 行");
         assert!(rows[0].text.contains("挂起前已输出的进度"));
+    }
+
+    /// 覆写 fake agent：回复中回显是否收到 thread-history.md 附件
+    /// （session/load 假装成功但给空会话——模拟 minimax 的静默恢复失败形态）
+    fn overwrite_fake_agent_echo_hist(home: &Path) {
+        let script = home.join("bin").join("kimi");
+        std::fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json, sys, threading
+def send(p): sys.stdout.write(json.dumps(p, ensure_ascii=False)+"\n"); sys.stdout.flush()
+def loop():
+    for line in sys.stdin:
+        line=line.strip()
+        if not line: continue
+        msg=json.loads(line); rid=msg.get("id"); m=msg.get("method")
+        if m=="initialize": send({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1}})
+        elif m=="session/load": send({"jsonrpc":"2.0","id":rid,"result":{"sessionId":msg["params"]["sessionId"]}})  # 报成功但不恢复
+        elif m=="session/new": send({"jsonrpc":"2.0","id":rid,"result":{"sessionId":"fake-acp-echo-001"}})
+        elif m=="session/prompt":
+            raw=json.dumps(msg.get("params",{}).get("prompt",[]), ensure_ascii=False)
+            hist = "thread-history.md" in raw
+            send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":("HIST=yes" if hist else "HIST=no")}}}})
+            send({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}})
+        elif m=="ping": send({"jsonrpc":"2.0","id":rid,"result":{}})
+t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
+"#,
+        )
+        .unwrap();
+    }
+
+    /// 线上回归：应用重启后线程带着 acp_session_id，agent 的 session/load 报成功
+    /// 却给空会话（无上下文）——新客户端首回合必须注入 thread-history 兜底
+    #[tokio::test]
+    async fn fresh_client_first_turn_injects_history_even_if_load_claims_success() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        overwrite_fake_agent_echo_hist(home.path());
+
+        let thread = create_kimi_thread(&manager, home.path());
+        // 伪造「重启前的会话引用」+ 已有历史（上一回合的助手消息）
+        manager
+            .store
+            .set_thread_acp_session(&thread.id, Some("mvs_prior_session"))
+            .unwrap();
+        manager
+            .store
+            .append_chat_message(&thread.id, "assistant", "上一回合的结论", &crate::store::utc_now(), None, "", None)
+            .unwrap();
+
+        // 首回合：新客户端 + load 报成功 → 仍必须注入历史
+        let task_id = manager.start_turn(&thread.id, "继续", &[]).unwrap();
+        wait_turn(&manager, &task_id, 30).await;
+        let messages = manager.store.thread_messages(&thread.id, 100).unwrap();
+        let first = messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .last()
+            .expect("first turn assistant message");
+        assert!(first.text.contains("HIST=yes"), "新客户端首回合应注入 thread-history：{}", first.text);
+
+        // 第二回合：同一客户端已完成过回合（有真上下文）→ 不再注入
+        let task_id = manager.start_turn(&thread.id, "再问一句", &[]).unwrap();
+        wait_turn(&manager, &task_id, 30).await;
+        let messages = manager.store.thread_messages(&thread.id, 100).unwrap();
+        let second = messages
+            .iter()
+            .filter(|m| m.role == "assistant")
+            .last()
+            .expect("second turn assistant message");
+        assert!(second.text.contains("HIST=no"), "已建立上下文的客户端不应重复注入：{}", second.text);
     }
 }
