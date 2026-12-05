@@ -1,6 +1,9 @@
 #!/bin/sh
 # Desktop 打包脚本：release 构建 + deb 包
 # 用法：cd desktop/src-tauri && sh package.sh
+#
+# 发布约定：deb 产物随 GitHub Release 发布时打 `desktop-v$VERSION` tag
+# （Python 版用裸 vX.Y.Z；应用内更新检查 src/update.rs 只认 desktop- 前缀）
 set -e
 cd "$(dirname "$0")"
 

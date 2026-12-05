@@ -80,6 +80,10 @@ pub fn serve_headless(
             return 1;
         }
     };
+    // serve 启动时后台强制刷新一次更新检查（绕过一天缓存），失败静默
+    if let Some(data_dir) = runtime.data_dir.clone() {
+        crate::update::refresh_update_cache_background(data_dir);
+    }
     let runtime_for_server = runtime.clone();
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     let code = runtime.block_on(async move {
@@ -153,7 +157,7 @@ fn router(state: SharedState) -> Router {
         .route("/api/resume", post(api::resume))
         .route("/api/skills/install", post(api::skills_install))
         .route("/api/skills/remove", post(api::skills_remove))
-        .route("/api/update/check", post(api::update_status))
+        .route("/api/update/check", post(api::update_check))
         .route("/api/update/status", get(api::update_status))
         .route("/", get(embed::index))
         .route("/styles.css", get(embed::styles_css))

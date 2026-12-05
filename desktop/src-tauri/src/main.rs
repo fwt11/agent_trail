@@ -20,6 +20,7 @@ mod server;
 mod skills;
 mod store;
 mod tray_sni;
+mod update;
 mod watch;
 
 use clap::{Parser, Subcommand};
@@ -76,7 +77,16 @@ enum Command {
         #[arg(long)]
         data_dir: Option<String>,
     },
-    /// 打印版本号
+    /// 检查更新（桌面版经 deb 分发，无自升级通道；--check 只输出检查结果）
+    Update {
+        /// 仅检查并输出 JSON，不提示升级方式
+        #[arg(long, default_value_t = false)]
+        check: bool,
+        /// 更新缓存目录（默认 ~/.session-trail）
+        #[arg(long)]
+        data_dir: Option<String>,
+    },
+    /// 打印版本号（含最新版检查，显式动作真查网络）
     Version,
 }
 
@@ -101,9 +111,67 @@ fn main() {
         Some(Command::List { home, data_dir }) => {
             std::process::exit(run_list(home, data_dir));
         }
-        Some(Command::Version) => println!("session-trail-desktop {}", env!("CARGO_PKG_VERSION")),
+        Some(Command::Update { check, data_dir }) => {
+            std::process::exit(run_update(check, data_dir));
+        }
+        Some(Command::Version) => {
+            std::process::exit(run_version());
+        }
         None => app::run_gui(),
     }
+}
+
+/// 显式动作的真查缓存目录（Python 用全局 --data-dir；此处默认 ~/.session-trail）
+fn update_cache_dir(data_dir: Option<String>) -> std::path::PathBuf {
+    match data_dir {
+        Some(path) => std::path::PathBuf::from(path),
+        None => dirs::home_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join(".session-trail"),
+    }
+}
+
+/// 打印 current/latest/has_update JSON；显式动作强制真查网络（绕过 24h 缓存）。
+fn check_and_print(data_dir: &std::path::Path) -> (String, Option<String>) {
+    let current = crate::update::current_version();
+    let latest = crate::update::latest_version(data_dir, true);
+    println!(
+        "{}",
+        serde_json::json!({
+            "current": current,
+            "latest": latest,
+            "has_update": crate::update::has_update(&current, latest.as_deref()),
+        })
+    );
+    (current, latest)
+}
+
+/// `version`：输出 current/latest/has_update JSON（对齐 Python `version`）。
+fn run_version() -> i32 {
+    let data_dir = update_cache_dir(None);
+    check_and_print(&data_dir);
+    0
+}
+
+/// `update`：检查后提示升级方式。桌面版（deb）无安全自升级通道——
+/// 永不自行替换系统安装的二进制，与 Python「无法自升级则打印手动提示」路径一致。
+fn run_update(check: bool, data_dir: Option<String>) -> i32 {
+    let data_dir = update_cache_dir(data_dir);
+    let (_current, latest) = check_and_print(&data_dir);
+    if check {
+        return 0;
+    }
+    match latest {
+        Some(_) => {
+            println!("桌面版（deb）无自升级通道，请下载新版 deb 后手动安装：");
+            println!("  sudo dpkg -i session-trail-desktop_<新版本>_amd64.deb");
+        }
+        None => {
+            println!("无法获取最新版本（网络不可达或尚未发布 Release），请稍后重试或手动检查：");
+            println!("  https://github.com/fwt11/agent_trail/releases");
+        }
+    }
+    1
 }
 
 /// home/data_dir 默认值解析（serve 与 scan/list 共用的约定）

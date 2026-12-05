@@ -564,14 +564,58 @@ pub async fn skills_remove(
     }
 }
 
-pub async fn update_status(State(_state): State<SharedState>) -> Response {
-    // M2 接入真实更新检查；先返回「无更新」避免前端角标
+/// update 缓存目录：随 --data-dir（默认 ~/.session-trail）
+fn update_data_dir(state: &SharedState) -> std::path::PathBuf {
+    state
+        .runtime
+        .data_dir
+        .clone()
+        .unwrap_or_else(|| {
+            dirs::home_dir()
+                .unwrap_or_else(|| std::path::PathBuf::from("."))
+                .join(".session-trail")
+        })
+}
+
+/// 托盘/启动检查后的缓存结果（本端点自身不外呼网络，对齐 server.py `_update_status`）。
+pub async fn update_status(State(state): State<SharedState>) -> Response {
+    let data_dir = update_data_dir(&state);
+    let current = crate::update::current_version();
+    let cached = crate::update::read_cache(&data_dir);
+    let latest = cached
+        .as_ref()
+        .and_then(|cache| cache.get("latest"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
     json_response(serde_json::json!({
-        "current": env!("CARGO_PKG_VERSION"),
-        "latest": null,
-        "has_update": false,
-        "checked_at": null,
-        "cache_age": null,
-        "error": null,
+        "current": current,
+        "latest": latest,
+        "has_update": crate::update::has_update(&current, latest.as_deref()),
+        "checked_at": cached
+            .as_ref()
+            .and_then(|cache| cache.get("checked_at"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        "cache_age": crate::update::cache_age(&data_dir),
+        "error": cached
+            .as_ref()
+            .and_then(|cache| cache.get("error"))
+            .cloned()
+            .unwrap_or(Value::Null),
+    }))
+}
+
+/// 显式检查更新（绕过缓存；前端角标过期时触发，对齐 server.py `_update_check`）。
+pub async fn update_check(State(state): State<SharedState>) -> Response {
+    let data_dir = update_data_dir(&state);
+    let current = crate::update::current_version();
+    // 阻塞网络调用（10s 超时）移出异步上下文
+    let latest = tokio::task::spawn_blocking(move || crate::update::latest_version(&data_dir, true))
+        .await
+        .unwrap_or(None);
+    json_response(serde_json::json!({
+        "current": current,
+        "latest": latest,
+        "has_update": crate::update::has_update(&current, latest.as_deref()),
     }))
 }

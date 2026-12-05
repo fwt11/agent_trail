@@ -85,6 +85,10 @@ async fn bootstrap(handle: AppHandle) {
             return;
         }
     };
+    // GUI 启动时后台强制刷新一次更新检查（绕过一天缓存），失败静默
+    if let Some(data_dir) = runtime.data_dir.clone() {
+        crate::update::refresh_update_cache_background(data_dir);
+    }
     handle.manage(Shared {
         url: Mutex::new(None),
         runtime: runtime.clone(),
