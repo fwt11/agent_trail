@@ -2,6 +2,15 @@
 
 [中文](README.md) | English
 
+> **⚠️ The project's primary line is now the desktop app (Rust + Tauri v2)**: see
+> [`desktop/`](desktop/src-tauri/). Linux install: `cd desktop/src-tauri && sh package.sh && sudo dpkg -i target-v2/session-trail-desktop_*.deb`.
+>
+> **The Python package described below is unmaintained and archived**: the code stays under
+> `src/` (`src/session_trail/static/` remains the single source of truth for the desktop app's
+> shared frontend — do not delete), but there will be no further releases, fixes, or
+> Python-side CI/publishing (publish.yml removed).
+
+
 A local agent workbench: on one side a cross-agent session timeline — it discovers the sessions your agents already saved on this machine and lines them up on one dated view; on the other side in-app chat that streams conversations with your installed agent CLIs, with every byte staying on this machine. Answers the "I did something yesterday… with which tool, in which directory?" problem.
 
 ![Timeline screenshot](docs/screenshot.png)

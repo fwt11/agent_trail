@@ -1,5 +1,14 @@
 # Agent 足迹（session-trail）
 
+> **⚠️ 项目主线已切换到桌面版（Rust + Tauri v2）**：源码在 [`desktop/`](desktop/src-tauri/)，
+> Linux 安装：`cd desktop/src-tauri && sh package.sh && sudo dpkg -i target-v2/session-trail-desktop_*.deb`。
+> 功能对齐并超越 Python 版（应用内聊天、会话改名/分组/隐藏、全文检索、托盘），无任何 Python 环境依赖。
+>
+> **Python 版（本 README 描述的 PyPI 包）已停止维护、进入存档**：代码保留在 `src/`（其中
+> `src/session_trail/static/` 仍是桌面版共享前端的单一事实源，勿删），但不再发版、不再修 bug、
+> 不再接受 Python 侧的 CI/发布（publish.yml 已移除）。
+
+
 中文 | [English](README.en.md)
 
 本地 Agent 工作台：一边是跨 Agent 的会话时间线——自动发现你机器上各种编码 Agent 留下的会话记录，汇成一条按日期分组的统一视图；一边是应用内对话——直接和已安装的 Agent CLI 流式聊天，全程数据不出本机。
