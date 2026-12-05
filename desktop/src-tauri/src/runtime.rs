@@ -36,7 +36,8 @@ impl Runtime {
     /// * `data_dir` —— 索引库目录（默认 ~/.session-trail）
     /// * `watch`    —— 是否启用 inotify watcher
     /// * `content`  —— 是否启用正文索引（--no-content-index 对应 false）
-    pub fn start(home: &Path, data_dir: &Path, watch: bool, content: bool) -> Result<Self, String> {
+    /// * `memory`   —— 是否启用项目记忆三件套（--no-memory / SESSION_TRAIL_NO_MEMORY 对应 false）
+    pub fn start(home: &Path, data_dir: &Path, watch: bool, content: bool, memory: bool) -> Result<Self, String> {
         let store = Arc::new(
             Store::open(&data_dir.join("index.sqlite"))
                 .map_err(|error| format!("open store: {error}"))?,
@@ -49,17 +50,15 @@ impl Runtime {
             .collect();
         let scanner = Arc::new(ScanService::new(store.clone(), adapters.clone()));
         let indexer = Arc::new(ContentIndexer::new(store.clone(), adapters));
-        // chat uploads 目录：data_dir/chat_uploads
-        let chat = if content {
-            Some(crate::chat::manager::ChatManager::new(
-                store.clone(),
-                Some(data_dir.join("chat_uploads")),
-                true,
-                true,
-            ))
-        } else {
-            None
-        };
+        // chat 独立于正文索引（Python：--no-content-index 时 chat still works）；
+        // 项目记忆由 --no-memory / SESSION_TRAIL_NO_MEMORY 单独关闭。
+        let memory_enabled = memory && !env_flag("SESSION_TRAIL_NO_MEMORY");
+        let chat = Some(crate::chat::manager::ChatManager::new(
+            store.clone(),
+            Some(data_dir.join("chat_uploads")),
+            memory_enabled,
+            true,
+        ));
         let runtime = Runtime {
             store,
             scanner,
@@ -67,7 +66,7 @@ impl Runtime {
             chat,
             data_dir: Some(data_dir.to_path_buf()),
             content_enabled: content,
-            chat_enabled: content,
+            chat_enabled: true,
             stop: Arc::new(AtomicBool::new(false)),
         };
         runtime.initial_pass();
@@ -151,6 +150,18 @@ impl Runtime {
 
 fn watch_source() -> &'static str {
     "scan-loop"
+}
+
+/// Python `_env_flag` 语义：值 trim + 小写后 ∈ {1, true, yes, on} 视为开。
+pub(crate) fn env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .map(|value| {
+            matches!(
+                value.trim().to_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
 }
 
 /// 分段睡眠等待，stop 置位时立即返回 true（AtomicBool 无时长 wait）。

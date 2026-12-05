@@ -71,8 +71,9 @@ pub fn serve_headless(
     data_dir: Option<String>,
     no_watch: bool,
     no_content_index: bool,
+    no_memory: bool,
 ) -> i32 {
-    let runtime = match build_runtime(home, data_dir, !no_watch, !no_content_index) {
+    let runtime = match build_runtime(home, data_dir, !no_watch, !no_content_index, !no_memory) {
         Ok(runtime) => Arc::new(runtime),
         Err(error) => {
             eprintln!("[runtime] {error}");
@@ -104,6 +105,7 @@ pub fn build_runtime(
     data_dir: Option<String>,
     watch: bool,
     content: bool,
+    memory: bool,
 ) -> Result<Runtime, String> {
     // 桌面启动 PATH 补全（serve 子进程与探测共享，对齐 cli.main）
     crate::pathenv::augment_process_path(&[]);
@@ -115,7 +117,7 @@ pub fn build_runtime(
         Some(path) => std::path::PathBuf::from(path),
         None => home.join(".session-trail"),
     };
-    Runtime::start(&home, &data_dir, watch, content)
+    Runtime::start(&home, &data_dir, watch, content, memory)
 }
 
 fn router(state: SharedState) -> Router {
@@ -195,7 +197,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let runtime = Arc::new(
-            Runtime::start(home.path(), data.path(), false, true).expect("start runtime"),
+            Runtime::start(home.path(), data.path(), false, true, true).expect("start runtime"),
         );
         let url = start_server(0, runtime).await.expect("start server");
         let (base, key) = url.split_once("/?key=").expect("url has key");

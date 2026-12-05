@@ -71,7 +71,7 @@ fn set_webkit_env_defaults() {
 async fn bootstrap(handle: AppHandle) {
     // 1) 后端运行时（含首次扫描）在专用线程组装，避免阻塞主线程
     let built = tauri::async_runtime::spawn_blocking(|| {
-        crate::server::build_runtime(None, None, true, true)
+        crate::server::build_runtime(None, None, true, true, true)
     })
     .await;
     let runtime = match built {

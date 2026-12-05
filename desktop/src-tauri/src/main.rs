@@ -51,9 +51,12 @@ enum Command {
         /// 禁用 inotify watcher（退化为 30s 轮询）
         #[arg(long, default_value_t = false)]
         no_watch: bool,
-        /// 禁用正文索引（隐私模式）
+        /// 禁用正文索引（隐私模式：应用内搜索与会话消息视图关闭，chat 仍可用）
         #[arg(long, default_value_t = false)]
         no_content_index: bool,
+        /// 禁用项目记忆三件套（PROJECT/DECISIONS/TASKS.md；交接不再初始化与更新）
+        #[arg(long, default_value_t = false)]
+        no_memory: bool,
     },
     /// 打印版本号
     Version,
@@ -68,8 +71,10 @@ fn main() {
             data_dir,
             no_watch,
             no_content_index,
+            no_memory,
         }) => {
-            let code = server::serve_headless(port, home, data_dir, no_watch, no_content_index);
+            let code =
+                server::serve_headless(port, home, data_dir, no_watch, no_content_index, no_memory);
             std::process::exit(code);
         }
         Some(Command::Version) => println!("session-trail-desktop {}", env!("CARGO_PKG_VERSION")),
