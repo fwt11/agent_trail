@@ -172,10 +172,21 @@ pub async fn sessions(
         Ok(value) => value.filter(|value| !value.is_empty()),
         Err(response) => return response,
     };
+    // hidden=true 只看隐藏会话（侧栏「已隐藏」管理入口用）
+    let hidden = match one(&raw, "hidden") {
+        Ok(Some(value)) => match value.as_str() {
+            "true" | "1" => Some(true),
+            "false" | "0" => Some(false),
+            _ => return invalid_request(),
+        },
+        Ok(None) => None,
+        Err(response) => return response,
+    };
     let filters = crate::models::SessionFilter {
         since,
         until,
         group,
+        hidden,
         sources,
         workdir,
         query: text,

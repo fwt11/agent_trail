@@ -489,6 +489,56 @@ async function loadGroups() {
   if (select.value !== state.group) state.group = "";
 }
 
+// 侧栏「已隐藏会话」：列出隐藏集并支持一键恢复（session_actions 能力；跨时间范围全量列出）
+async function loadHiddenSessions() {
+  const panel = document.getElementById("hidden-panel");
+  if (!panel || !state.workbench.session_actions) return;
+  let result;
+  try {
+    result = await api("/api/sessions?hidden=true&limit=1000");
+  } catch (error) {
+    return;
+  }
+  const sessions = result.sessions || [];
+  const count = document.getElementById("hidden-count");
+  count.textContent = sessions.length ? String(sessions.length) : "";
+  const empty = document.getElementById("hidden-empty");
+  const list = document.getElementById("hidden-list");
+  list.replaceChildren();
+  empty.hidden = sessions.length !== 0;
+  for (const session of sessions) {
+    const row = element("div", "hidden-row");
+    const main = element("button", "hidden-main");
+    main.type = "button";
+    main.title = session.workdir || "";
+    main.append(
+      element("span", "hidden-title", sessionTitle(session)),
+      element("span", "hidden-meta", `${sourceLabel(session.source)} · ${formatTime(session.updated_at)}`),
+    );
+    main.addEventListener("click", () => showDetails(session));
+    const restore = element("button", "text-button hidden-restore", t("hidden.restore"));
+    restore.type = "button";
+    restore.addEventListener("click", async () => {
+      restore.disabled = true;
+      try {
+        await api("/api/sessions/hide", {
+          method: "POST",
+          body: JSON.stringify({ source: session.source, session_id: session.session_id, hidden: false }),
+        });
+        showToast(t("toast.session_restored"));
+        await Promise.all([loadTimeline({ quiet: true }), loadHiddenSessions()]);
+        loadFilterOptions().catch(() => {});
+        loadGroups();
+      } catch (error) {
+        restore.disabled = false;
+        showToast(t("toast.session_restore_failed"));
+      }
+    });
+    row.append(main, restore);
+    list.append(row);
+  }
+}
+
 async function loadStatus() {
   const status = await api("/api/status");
   state.statuses = status.sources;
@@ -499,6 +549,7 @@ async function loadStatus() {
     thread_actions: Boolean(status.thread_actions),
   };
   loadGroups();
+  loadHiddenSessions().catch(() => {});
   const versionBadge = document.getElementById("brand-version");
   if (versionBadge && status.version) {
     versionBadge.textContent = `v${status.version}`;
@@ -611,6 +662,7 @@ async function hideSession(session) {
     renderTimeline();
     loadFilterOptions().catch(() => {});
     loadGroups();
+    loadHiddenSessions().catch(() => {});
   } catch (error) {
     showToast(t("toast.session_hide_failed"));
   }
@@ -3168,6 +3220,12 @@ function bindControls() {
     threadSearch.addEventListener("input", (event) => {
       chatState.threadQuery = event.target.value;
       renderThreadList();
+    });
+  }
+  const hiddenPanel = document.getElementById("hidden-panel");
+  if (hiddenPanel) {
+    hiddenPanel.addEventListener("toggle", () => {
+      if (hiddenPanel.open) loadHiddenSessions().catch(() => {});
     });
   }
   document.getElementById("segment-toggle").addEventListener("change", (event) => {

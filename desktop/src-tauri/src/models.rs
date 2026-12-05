@@ -191,6 +191,9 @@ pub struct SessionFilter {
     pub query: Option<String>,
     #[serde(default)]
     pub group: Option<String>,
+    /// None=默认（只看可见）；Some(true)=只看隐藏；Some(false)=显式只看可见
+    #[serde(default)]
+    pub hidden: Option<bool>,
     #[serde(default = "default_limit")]
     pub limit: i64,
     #[serde(default)]
@@ -208,6 +211,7 @@ impl Default for SessionFilter {
             workdir: None,
             query: None,
             group: None,
+            hidden: None,
             limit: default_limit(),
             offset: 0,
         }

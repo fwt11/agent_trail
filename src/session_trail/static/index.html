@@ -87,6 +87,11 @@
           <span><strong data-i18n="segment.toggle">折叠工作段</strong><small data-i18n="segment.toggle_hint">同工具、同项目、相邻 ≤ 45 分钟</small></span>
           <input id="segment-toggle" type="checkbox" role="switch">
         </label>
+        <details id="hidden-panel" class="hidden-panel" hidden>
+          <summary><span data-i18n="hidden.heading">已隐藏会话</span><span id="hidden-count" class="hidden-count"></span></summary>
+          <p id="hidden-empty" class="filter-note" data-i18n="hidden.empty">没有隐藏的会话。</p>
+          <div id="hidden-list" class="hidden-list"></div>
+        </details>
       </section>
 
       <details class="source-panel">

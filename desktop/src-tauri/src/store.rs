@@ -282,7 +282,11 @@ impl Store {
          o.group_id AS overlay_group";
 
     pub fn list_sessions(&self, filters: &SessionFilter) -> Result<Vec<ActivitySession>, rusqlite::Error> {
-        let mut clauses: Vec<String> = vec!["COALESCE(o.hidden, 0) = 0".to_string()];
+        let mut clauses: Vec<String> = vec![if filters.hidden == Some(true) {
+            "COALESCE(o.hidden, 0) = 1".to_string()
+        } else {
+            "COALESCE(o.hidden, 0) = 0".to_string()
+        }];
         let mut parameters: Vec<SqlValue> = Vec::new();
         if let Some(since) = &filters.since {
             clauses.push("s.updated_at >= ?".to_string());
