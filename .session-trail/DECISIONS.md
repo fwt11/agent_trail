@@ -120,3 +120,5 @@
      `tauri-plugin-single-instance`，开机自启走 `tauri-plugin-autostart`。
 - 2026-12-05 桌面版更新检查不走 PyPI/tauri-plugin-updater：deb 单二进制无安全自升级通道，改为查本仓库 GitHub Releases 且只认 `desktop-v` 前缀 tag（Python 版裸 vX.Y.Z 不受影响）；`SESSION_TRAIL_UPDATE_URL` 可覆盖端点，`SESSION_TRAIL_NO_UPDATE_CHECK` 关启动后台刷新，永不静默自动更新——`update` 命令只打印手动 dpkg -i 提示
 - 2026-12-05 桌面版 `--no-content-index` 不再连坐关闭 chat（对齐 Python 语义：正文索引关闭时chat still works）；项目记忆由 `--no-memory`/`SESSION_TRAIL_NO_MEMORY` 单独开关
+- 2026-12-05 会话改名/隐藏/分组是 Rust 版专属功能（用户拍板不做 Python 版）：会话行由扫描器全列覆盖 upsert，用户改动放独立 session_overlays/session_groups 覆盖层免疫重扫；删除=隐藏（源文件不动，agent 不受影响）；前端经 /api/status 的 session_actions 能力开关优雅降级，双版本共用前端互不破坏
+- 2026-12-05 应用内聊天持久化纪律（教训）：流式内容只存内存等于没存——收束必落库 + 回合内 5s checkpoint 原地更新（对齐各 agent CLI 逐事件落盘的习惯）；应用共享 SQLite，Python 版升级时不应引入依赖 Rust 专属列/表的行为
