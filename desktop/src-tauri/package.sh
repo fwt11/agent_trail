@@ -8,7 +8,8 @@ set -e
 cd "$(dirname "$0")"
 
 TC=${CARGO:-cargo}
-VERSION=$(grep -oP '(?<^version = ")[^"]+' Cargo.toml 2>/dev/null || echo "0.1.0")
+VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+VERSION=${VERSION:-0.1.0}
 echo "=== Release build (v$VERSION) ==="
 "$TC" build --release
 BIN=target-v2/release/session-trail-desktop
