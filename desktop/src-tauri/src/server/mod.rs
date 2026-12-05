@@ -148,6 +148,13 @@ fn router(state: SharedState) -> Router {
         .route("/api/quota", get(chat_api::quota))
         .route("/api/status", get(api::status))
         .route("/api/sessions", get(api::sessions))
+        .route("/api/sessions/rename", post(api::sessions_rename))
+        .route("/api/sessions/hide", post(api::sessions_hide))
+        .route("/api/sessions/assign-group", post(api::sessions_assign_group))
+        .route("/api/sessions/groups", get(api::sessions_groups))
+        .route("/api/sessions/groups/create", post(api::sessions_groups_create))
+        .route("/api/sessions/groups/rename", post(api::sessions_groups_rename))
+        .route("/api/sessions/groups/delete", post(api::sessions_groups_delete))
         .route("/api/session/messages", get(api::session_messages))
         .route("/api/search", get(api::search))
         .route("/api/workdir/sessions", get(api::workdir_sessions))
@@ -289,5 +296,177 @@ mod tests {
         )
         .await;
         assert!(resp.starts_with("HTTP/1.1 404"), "{resp}");
+    }
+
+    /// 会话覆盖层端点全链路：建组 → 改名 → 标题检索 → 分配/过滤 → 隐藏 → 删组解绑
+    #[tokio::test]
+    async fn session_overlay_endpoints_roundtrip() {
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let runtime = Arc::new(
+            Runtime::start(home.path(), data.path(), false, true, true).expect("start runtime"),
+        );
+        // 造一条会话
+        let session = crate::models::ActivitySession {
+            source: "kimi-code".to_string(),
+            session_id: "s1".to_string(),
+            workdir: "/home/u/proj".to_string(),
+            updated_at: "2026-01-01T08:00:00+00:00".to_string(),
+            workdir_normalized: crate::models::normalize_path("/home/u/proj"),
+            title: Some("原始标题".to_string()),
+            title_source: "native".to_string(),
+            created_at: None,
+            additions: None,
+            deletions: None,
+            files_changed: None,
+            source_locator: "/tmp/s1.jsonl".to_string(),
+            resume_kind: "cli".to_string(),
+            resume_ref: Some("r1".to_string()),
+            source_missing: false,
+            archived: false,
+            adapter_version: 1,
+            source_fingerprint: "fp".to_string(),
+            last_scanned_at: "2026-01-01T08:00:00+00:00".to_string(),
+            group_id: None,
+        };
+        runtime
+            .store
+            .replace_source("kimi-code", &[session], Some("f"), "t")
+            .expect("seed session");
+
+        let url = start_server(0, runtime).await.expect("start server");
+        let (base, key) = url.split_once("/?key=").expect("url has key");
+        let port: u16 = base.rsplit_once(':').expect("port").1.parse().expect("u16");
+        let get = |path: String| {
+            let port = port;
+            let key = key.to_string();
+            async move {
+                send_raw(
+                    port,
+                    &format!(
+                        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Session-Trail-Key: {key}\r\nConnection: close\r\n\r\n"
+                    ),
+                )
+                .await
+            }
+        };
+        let post = |path: String, body: String| {
+            let port = port;
+            let key = key.to_string();
+            let origin = base.to_string();
+            async move {
+                send_raw(
+                    port,
+                    &format!(
+                        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Session-Trail-Key: {key}\r\nOrigin: {origin}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    ),
+                )
+                .await
+            }
+        };
+        let body_of = |resp: &str| -> String {
+            resp.split("\r\n\r\n").nth(1).unwrap_or("").to_string()
+        };
+
+        // 1) status 带能力开关
+        let resp = get("/api/status".into()).await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        assert!(body_of(&resp).contains("\"session_actions\":true"), "{resp}");
+
+        // 2) 改名：新标题生效 + 非法输入 400 + 会话不存在 404
+        let resp = post(
+            "/api/sessions/rename".into(),
+            r#"{"source":"kimi-code","session_id":"s1","title":"  改过的名字  "}"#.into(),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        assert!(body_of(&resp).contains("改过的名字"), "{resp}");
+        let resp = post("/api/sessions/rename".into(), r#"{"source":"kimi-code","session_id":"s1","title":"   "#.into()).await;
+        assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+        let resp = post(
+            "/api/sessions/rename".into(),
+            r#"{"source":"kimi-code","session_id":"nope","title":"x"}"#.into(),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 404"), "{resp}");
+
+        // 3) 标题检索命中改名后的标题，原标题不再命中
+        let resp = get("/api/sessions?query=%E6%94%B9%E8%BF%87%E7%9A%84".into()).await;
+        assert!(body_of(&resp).contains("s1"), "{resp}");
+        let resp = get("/api/sessions?query=%E5%8E%9F%E5%A7%8B%E6%A0%87%E9%A2%98".into()).await;
+        assert!(!body_of(&resp).contains("\"session_id\":\"s1\""), "{resp}");
+
+        // 4) 建组（重名 409）→ 分配 → 组过滤 / 未分组过滤
+        let resp = post("/api/sessions/groups/create".into(), r#"{"name":"工作"}"#.into()).await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        let group_id: String = serde_json::from_str::<serde_json::Value>(&body_of(&resp))
+            .expect("json")
+            .pointer("/group/id")
+            .and_then(serde_json::Value::as_str)
+            .expect("group id")
+            .to_string();
+        let resp = post("/api/sessions/groups/create".into(), r#"{"name":"工作"}"#.into()).await;
+        assert!(resp.starts_with("HTTP/1.1 409"), "{resp}");
+        let resp = get("/api/sessions/groups".into()).await;
+        assert!(body_of(&resp).contains("\"count\":0"), "{resp}");
+
+        let resp = post(
+            "/api/sessions/assign-group".into(),
+            format!(r#"{{"source":"kimi-code","session_id":"s1","group_id":"{group_id}"}}"#),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        let resp = get(format!("/api/sessions?group={group_id}")).await;
+        assert!(body_of(&resp).contains("\"session_id\":\"s1\""), "{resp}");
+        let resp = get("/api/sessions?group=none".into()).await;
+        assert!(!body_of(&resp).contains("\"session_id\":\"s1\""), "{resp}");
+        let resp = get("/api/sessions/groups".into()).await;
+        assert!(body_of(&resp).contains("\"count\":1"), "{resp}");
+        let resp = post(
+            "/api/sessions/assign-group".into(),
+            r#"{"source":"kimi-code","session_id":"s1","group_id":"mvs_missing"}"#.into(),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 404"), "{resp}");
+
+        // 5) 组改名 / 隐藏 / 列表排除 / 组计数 / 删组解绑
+        let resp = post(
+            "/api/sessions/groups/rename".into(),
+            format!(r#"{{"group_id":"{group_id}","name":"重要工作"}}"#),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        let resp = post(
+            "/api/sessions/hide".into(),
+            r#"{"source":"kimi-code","session_id":"s1","hidden":true}"#.into(),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        let resp = get("/api/sessions".into()).await;
+        assert!(!body_of(&resp).contains("\"session_id\":\"s1\""), "隐藏后不应出现在列表：{resp}");
+        let resp = get("/api/sessions/groups".into()).await;
+        assert!(body_of(&resp).contains("\"count\":0"), "隐藏成员不计入组计数：{resp}");
+        let resp = post(
+            "/api/sessions/groups/delete".into(),
+            format!(r#"{{"group_id":"{group_id}"}}"#),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        let resp = post(
+            "/api/sessions/groups/delete".into(),
+            format!(r#"{{"group_id":"{group_id}"}}"#),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 404"), "{resp}");
+        // 隐藏恢复后可见且未分组
+        let resp = post(
+            "/api/sessions/hide".into(),
+            r#"{"source":"kimi-code","session_id":"s1","hidden":false}"#.into(),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 200"), "{resp}");
+        let resp = get("/api/sessions?group=none".into()).await;
+        assert!(body_of(&resp).contains("\"session_id\":\"s1\""), "{resp}");
     }
 }

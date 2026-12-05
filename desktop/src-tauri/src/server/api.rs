@@ -127,6 +127,7 @@ pub async fn status(State(state): State<SharedState>) -> Response {
         "content_enabled": runtime.content_enabled,
         "fts_available": runtime.store.fts_available(),
         "chat_enabled": runtime.chat_enabled,
+        "session_actions": true,
         "version": env!("CARGO_PKG_VERSION"),
     }))
 }
@@ -166,10 +167,14 @@ pub async fn sessions(
         Ok(value) => value,
         Err(response) => return response,
     };
+    let group = match one(&raw, "group") {
+        Ok(value) => value.filter(|value| !value.is_empty()),
+        Err(response) => return response,
+    };
     let filters = crate::models::SessionFilter {
         since,
         until,
-        group: None, // Step2 接 /api/sessions?group= 参数
+        group,
         sources,
         workdir,
         query: text,
@@ -210,6 +215,229 @@ pub async fn sessions(
         })
         .collect();
     json_response(serde_json::json!({ "sessions": records }))
+}
+
+// ---- 会话覆盖层（改名/隐藏/分组；Rust 版专属，前端以 status.session_actions 探测） ----
+
+/// POST 体字符串字段：非空且 ≤ max_len
+fn payload_str(
+    payload: &serde_json::Map<String, Value>,
+    key: &str,
+    max_len: usize,
+) -> Result<String, Response> {
+    match payload.get(key).and_then(Value::as_str) {
+        Some(value) if !value.is_empty() && value.chars().count() <= max_len => Ok(value.to_string()),
+        _ => Err(invalid_request()),
+    }
+}
+
+fn store_error() -> Response {
+    unavailable_response(StatusCode::INTERNAL_SERVER_ERROR, "store_error")
+}
+
+/// {source, session_id} 目标会话：字段校验 + 存在性检查
+fn session_target(
+    state: &SharedState,
+    payload: Option<&serde_json::Map<String, Value>>,
+) -> Result<crate::models::ActivitySession, Response> {
+    let payload = payload.ok_or_else(invalid_request)?;
+    let source = payload_str(payload, "source", 100)?;
+    let session_id = payload_str(payload, "session_id", 1000)?;
+    state
+        .runtime
+        .store
+        .get_session(&source, &session_id)
+        .map_err(|_| store_error())?
+        .ok_or_else(|| unavailable_response(StatusCode::NOT_FOUND, "session_not_found"))
+}
+
+/// POST /api/sessions/rename {source, session_id, title}
+pub async fn sessions_rename(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(payload) = body.0.as_object() else {
+        return invalid_request();
+    };
+    let session = match session_target(&state, Some(payload)) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let Some(raw_title) = payload.get("title").and_then(Value::as_str) else {
+        return invalid_request();
+    };
+    let title = raw_title.trim();
+    if title.is_empty() || title.chars().count() > 200 {
+        return invalid_request();
+    }
+    if state
+        .runtime
+        .store
+        .rename_session(&session.source, &session.session_id, title)
+        .is_err()
+    {
+        return store_error();
+    }
+    let updated = state
+        .runtime
+        .store
+        .get_session(&session.source, &session.session_id)
+        .ok()
+        .flatten();
+    json_response(serde_json::json!({ "status": "ok", "session": updated }))
+}
+
+/// POST /api/sessions/hide {source, session_id, hidden?=true}（删除=隐藏，源文件不动）
+pub async fn sessions_hide(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(payload) = body.0.as_object() else {
+        return invalid_request();
+    };
+    let session = match session_target(&state, Some(payload)) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let hidden = payload.get("hidden").and_then(Value::as_bool).unwrap_or(true);
+    if state
+        .runtime
+        .store
+        .set_session_hidden(&session.source, &session.session_id, hidden)
+        .is_err()
+    {
+        return store_error();
+    }
+    json_response(serde_json::json!({ "status": "ok" }))
+}
+
+/// POST /api/sessions/assign-group {source, session_id, group_id|null}
+pub async fn sessions_assign_group(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(payload) = body.0.as_object() else {
+        return invalid_request();
+    };
+    let session = match session_target(&state, Some(payload)) {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let group_id = match payload.get("group_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) if !raw.is_empty() && raw.chars().count() <= 64 => Some(raw.as_str()),
+        _ => return invalid_request(),
+    };
+    if let Some(id) = group_id {
+        match state.runtime.store.group_exists(id) {
+            Ok(true) => {}
+            Ok(false) => return unavailable_response(StatusCode::NOT_FOUND, "group_not_found"),
+            Err(_) => return store_error(),
+        }
+    }
+    if state
+        .runtime
+        .store
+        .assign_session_group(&session.source, &session.session_id, group_id)
+        .is_err()
+    {
+        return store_error();
+    }
+    let updated = state
+        .runtime
+        .store
+        .get_session(&session.source, &session.session_id)
+        .ok()
+        .flatten();
+    json_response(serde_json::json!({ "status": "ok", "session": updated }))
+}
+
+/// GET /api/sessions/groups → {groups: [{id,name,created_at,count}]}
+pub async fn sessions_groups(State(state): State<SharedState>) -> Response {
+    match state.runtime.store.list_groups() {
+        Ok(groups) => json_response(serde_json::json!({ "groups": groups })),
+        Err(_) => json_response(serde_json::json!({ "groups": [] })),
+    }
+}
+
+/// POST /api/sessions/groups/create {name}
+pub async fn sessions_groups_create(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(payload) = body.0.as_object() else {
+        return invalid_request();
+    };
+    let name = match payload_str(payload, "name", 60) {
+        Ok(name) => name.trim().to_string(),
+        Err(response) => return response,
+    };
+    if name.is_empty() {
+        return invalid_request();
+    }
+    match state.runtime.store.list_groups() {
+        Ok(groups) if groups.iter().any(|group| group.name == name) => {
+            return unavailable_response(StatusCode::CONFLICT, "group_name_exists");
+        }
+        Ok(_) => {}
+        Err(_) => return store_error(),
+    }
+    match state.runtime.store.create_group(&name) {
+        Ok(group) => json_response(serde_json::json!({ "status": "ok", "group": group })),
+        Err(_) => store_error(),
+    }
+}
+
+/// POST /api/sessions/groups/rename {group_id, name}
+pub async fn sessions_groups_rename(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(payload) = body.0.as_object() else {
+        return invalid_request();
+    };
+    let group_id = match payload_str(payload, "group_id", 64) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let name = match payload_str(payload, "name", 60) {
+        Ok(value) => value.trim().to_string(),
+        Err(response) => return response,
+    };
+    if name.is_empty() {
+        return invalid_request();
+    }
+    match state.runtime.store.list_groups() {
+        Ok(groups) if groups.iter().any(|group| group.id != group_id && group.name == name) => {
+            return unavailable_response(StatusCode::CONFLICT, "group_name_exists");
+        }
+        Ok(_) => {}
+        Err(_) => return store_error(),
+    }
+    match state.runtime.store.rename_group(&group_id, &name) {
+        Ok(0) => unavailable_response(StatusCode::NOT_FOUND, "group_not_found"),
+        Ok(_) => json_response(serde_json::json!({ "status": "ok" })),
+        Err(_) => store_error(),
+    }
+}
+
+/// POST /api/sessions/groups/delete {group_id}（成员回到未分组）
+pub async fn sessions_groups_delete(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(payload) = body.0.as_object() else {
+        return invalid_request();
+    };
+    let group_id = match payload_str(payload, "group_id", 64) {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match state.runtime.store.delete_group(&group_id) {
+        Ok(0) => unavailable_response(StatusCode::NOT_FOUND, "group_not_found"),
+        Ok(_) => json_response(serde_json::json!({ "status": "ok" })),
+        Err(_) => store_error(),
+    }
 }
 
 /// 对齐 server._session_messages
