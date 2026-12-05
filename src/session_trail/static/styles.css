@@ -1192,7 +1192,7 @@ body:not([data-view="timeline"]) #last-scan { display: none; }
 #handoff-create { width: 100%; }
 
 /* ---- 技能矩阵视图 ---- */
-.shell-skills { width: min(1680px, 96vw); margin: 0 auto; padding: 30px 0 60px; }
+.shell-skills { width: min(1680px, 96vw); margin: 0 auto; padding: 30px 0 60px; grid-template-columns: minmax(0, 1fr); }
 .skills-header { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 18px; }
 .skills-header h2 { margin: 0; font-family: var(--font-display); font-size: 24px; }
 .skills-hub { margin: 6px 0 0; color: var(--muted); font-family: var(--font-mono); font-size: 11px; }
