@@ -24,6 +24,9 @@ pub const AGENT_LABELS: &[(&str, &str)] = &[
     ("opencode", "OpenCode"),
 ];
 
+/// SKILL.md 正文在详情里的最大字符数
+const SKILL_BODY_MAX_CHARS: usize = 16_000;
+
 pub const HUB_DIR: &str = ".agents/skills";
 const MAX_SCAN_ENTRIES: usize = 500;
 
@@ -145,6 +148,66 @@ fn entries_of(directory: &Path) -> BTreeMap<String, Value> {
         map.insert(key, entry);
     }
     map
+}
+
+/// 去掉 SKILL.md 头部的 YAML frontmatter 段（--- ... ---）。
+fn strip_frontmatter(raw: &str) -> &str {
+    if let Some(rest) = raw.strip_prefix("---") {
+        if let Some(end) = rest.find("\n---") {
+            let after = &rest[end + 4..];
+            return after.strip_prefix('\n').unwrap_or(after);
+        }
+    }
+    raw
+}
+
+/// 单个技能详情：元信息 + 各 agent 安装位置 + SKILL.md 正文（hub 优先，截断）。
+pub fn skill_detail(home: &Path, name: &str) -> Option<Value> {
+    let hub_entries = entries_of(&home.join(HUB_DIR));
+    let hub = hub_entries.get(name).cloned();
+    let mut present = serde_json::Map::new();
+    let mut first: Option<Value> = None;
+    for (source, rel) in AGENT_SKILL_DIRS {
+        let entries = entries_of(&home.join(rel));
+        if let Some(entry) = entries.get(name) {
+            present.insert(
+                source.to_string(),
+                json!({
+                    "kind": entry.get("kind"),
+                    "path": entry.get("path"),
+                }),
+            );
+            if first.is_none() {
+                first = Some(entry.clone());
+            }
+        }
+    }
+    let reference = hub.clone().or(first)?;
+    let body = reference
+        .get("path")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .map(|dir| dir.join("SKILL.md"))
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|raw| {
+            let body = strip_frontmatter(&raw);
+            let mut out: String = body.chars().take(SKILL_BODY_MAX_CHARS).collect();
+            if body.chars().count() > SKILL_BODY_MAX_CHARS {
+                out.push_str("\n…（已截断）");
+            }
+            out
+        })
+        .unwrap_or_default();
+    Some(json!({
+        "id": name,
+        "name": reference.get("name"),
+        "description": reference.get("description").and_then(Value::as_str).unwrap_or(""),
+        "in_hub": hub.is_some(),
+        "hub_path": hub.as_ref().and_then(|entry| entry.get("path")).cloned().unwrap_or(Value::Null),
+        "present": Value::Object(present),
+        "skill_md_path": reference.get("path").and_then(Value::as_str).map(|p| format!("{p}/SKILL.md")),
+        "body": body,
+    }))
 }
 
 /// skills.scan_skills：六家目录 + 共享枢纽 → 技能×agent 矩阵。

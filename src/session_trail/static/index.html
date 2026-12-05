@@ -323,6 +323,22 @@
       <button id="session-group-apply" class="button button-accent" type="button" data-i18n="session.group_apply">应用</button>
     </div>
   </dialog>
+  <dialog id="skill-dialog" class="skill-dialog" aria-labelledby="skill-dialog-title">
+    <div class="dialog-topline">
+      <h3 id="skill-dialog-title" class="section-title">…</h3>
+      <button id="skill-dialog-close" class="text-button" type="button" data-i18n="dialog.close">关闭</button>
+    </div>
+    <p id="skill-dialog-desc" class="skill-dialog-desc"></p>
+    <div class="skill-dialog-paths">
+      <h4 data-i18n="skills.paths_heading">安装位置</h4>
+      <div id="skill-dialog-paths"></div>
+    </div>
+    <div class="skill-dialog-body-wrap">
+      <h4 data-i18n="skills.body_heading">SKILL.md 内容</h4>
+      <p id="skill-dialog-body-status" class="messages-status" hidden></p>
+      <div id="skill-dialog-body" class="skill-dialog-body md-body" tabindex="0"></div>
+    </div>
+  </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

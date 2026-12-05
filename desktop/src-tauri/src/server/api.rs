@@ -819,6 +819,22 @@ fn update_data_dir(state: &SharedState) -> std::path::PathBuf {
 }
 
 /// 托盘/启动检查后的缓存结果（本端点自身不外呼网络，对齐 server.py `_update_status`）。
+/// GET /api/skills/detail?id=：单个技能详情（元信息 + 安装位置 + SKILL.md 正文）。
+pub async fn skills_detail(State(_state): State<SharedState>, RawQuery(raw): RawQuery) -> Response {
+    let id = match one(&parse_query(raw.as_deref()), "id") {
+        Ok(value) => value.filter(|value| !value.is_empty()),
+        Err(response) => return response,
+    };
+    let Some(id) = id.filter(|value| value.chars().count() <= 100) else {
+        return invalid_request();
+    };
+    let home = dirs::home_dir().unwrap_or_default();
+    match crate::skills::skill_detail(&home, &id) {
+        Some(detail) => json_response(detail),
+        None => unavailable_response(StatusCode::NOT_FOUND, "skill not found"),
+    }
+}
+
 pub async fn update_status(State(state): State<SharedState>) -> Response {
     let data_dir = update_data_dir(&state);
     let current = crate::update::current_version();

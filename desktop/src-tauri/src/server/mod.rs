@@ -162,6 +162,7 @@ fn router(state: SharedState) -> Router {
         .route("/api/search", get(api::search))
         .route("/api/workdir/sessions", get(api::workdir_sessions))
         .route("/api/skills", get(api::skills_scan))
+        .route("/api/skills/detail", get(api::skills_detail))
         .route("/api/fs/list", get(api::fs_list))
         .route("/api/refresh", post(api::refresh))
         .route("/api/resume", post(api::resume))

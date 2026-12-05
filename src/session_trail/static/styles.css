@@ -1482,3 +1482,27 @@ body:not([data-view="timeline"]) #last-scan { display: none; }
   font-family: var(--font-mono);
 }
 .chat-msg.role-user .chat-msg-time { align-self: flex-end; }
+
+/* ---- 技能详情对话框 ---- */
+
+.skill-dialog {
+  width: min(680px, 92vw); max-height: 86vh;
+  padding: 20px 22px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--card);
+  display: flex; flex-direction: column; gap: 12px;
+}
+.skill-dialog-desc { margin: 0; font-size: 13px; color: var(--ink); }
+.skill-dialog h4 { margin: 0 0 6px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.skill-path-row {
+  display: grid; grid-template-columns: 110px 64px 1fr; gap: 8px; align-items: baseline;
+  padding: 4px 0; font-size: 12px;
+}
+.skill-path-agent { color: var(--ink); font-weight: 600; }
+.skill-path-kind { color: var(--muted); }
+.skill-path-value { word-break: break-all; color: var(--muted); }
+.skill-dialog-body-wrap { display: flex; flex-direction: column; min-height: 0; }
+.skill-dialog-body {
+  max-height: 44vh; overflow: auto; padding: 10px 12px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--white);
+}
