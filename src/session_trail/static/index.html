@@ -212,8 +212,28 @@
         </div>
         <div class="result-meta"><strong id="skills-count">—</strong><span data-i18n="skills.count_suffix">个技能</span></div>
       </header>
-      <div id="skills-loading" class="loading" role="status"><p data-i18n="skills.loading">正在扫描技能目录…</p></div>
-      <div id="skills-table" class="skills-table"></div>
+      <div class="skills-content">
+        <div class="skills-matrix">
+          <div id="skills-loading" class="loading" role="status"><p data-i18n="skills.loading">正在扫描技能目录…</p></div>
+          <div id="skills-table" class="skills-table"></div>
+        </div>
+        <aside id="skill-detail" class="skill-detail">
+          <div id="skill-detail-empty" class="skill-detail-empty" data-i18n="skills.detail_placeholder">点击左侧技能名查看详情</div>
+          <div id="skill-detail-content" hidden>
+            <h3 id="skill-detail-title" class="section-title">…</h3>
+            <p id="skill-detail-desc" class="skill-dialog-desc"></p>
+            <div class="skill-dialog-paths">
+              <h4 data-i18n="skills.paths_heading">安装位置</h4>
+              <div id="skill-detail-paths"></div>
+            </div>
+            <div class="skill-dialog-body-wrap">
+              <h4 data-i18n="skills.body_heading">SKILL.md 内容</h4>
+              <p id="skill-detail-body-status" class="messages-status" hidden></p>
+              <div id="skill-detail-body" class="skill-dialog-body md-body" tabindex="0"></div>
+            </div>
+          </div>
+        </aside>
+      </div>
     </section>
   </main>
 
@@ -321,22 +341,6 @@
     </div>
     <div class="dialog-actions">
       <button id="session-group-apply" class="button button-accent" type="button" data-i18n="session.group_apply">应用</button>
-    </div>
-  </dialog>
-  <dialog id="skill-dialog" class="skill-dialog" aria-labelledby="skill-dialog-title">
-    <div class="dialog-topline">
-      <h3 id="skill-dialog-title" class="section-title">…</h3>
-      <button id="skill-dialog-close" class="text-button" type="button" data-i18n="dialog.close">关闭</button>
-    </div>
-    <p id="skill-dialog-desc" class="skill-dialog-desc"></p>
-    <div class="skill-dialog-paths">
-      <h4 data-i18n="skills.paths_heading">安装位置</h4>
-      <div id="skill-dialog-paths"></div>
-    </div>
-    <div class="skill-dialog-body-wrap">
-      <h4 data-i18n="skills.body_heading">SKILL.md 内容</h4>
-      <p id="skill-dialog-body-status" class="messages-status" hidden></p>
-      <div id="skill-dialog-body" class="skill-dialog-body md-body" tabindex="0"></div>
     </div>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

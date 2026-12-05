@@ -329,7 +329,7 @@ async function loadSkills() {
     const nameCell = element("button", "skills-cell skill-name skill-expand");
     nameCell.type = "button";
     nameCell.title = skill.description || skill.id;
-    nameCell.addEventListener("click", () => openSkillDialog(skill));
+    nameCell.addEventListener("click", () => openSkillPanel(skill));
     nameCell.append(
       element("span", "", skill.name),
       skill.in_hub ? element("span", "skill-hub-tag", t("skills.in_hub")) : element("span", "skill-hub-tag is-loose", t("skills.no_hub")),
@@ -396,15 +396,21 @@ async function loadSkills() {
 
 // 技能详情对话框：行内数据先填，正文异步拉（/api/skills/detail 为桌面版后端专属，
 // 拉取失败时仅展示元信息与安装位置，双版本不破）
-function openSkillDialog(skill) {
-  const dialog = document.getElementById("skill-dialog");
-  const title = document.getElementById("skill-dialog-title");
+// 技能详情面板：行内数据先填，正文异步拉（/api/skills/detail 为桌面版后端专属，
+// 拉取失败时仅展示元信息与安装位置，双版本不破）
+function openSkillPanel(skill) {
+  const content = document.getElementById("skill-detail-content");
+  const empty = document.getElementById("skill-detail-empty");
+  if (!content || !empty) return;
+  empty.hidden = true;
+  content.hidden = false;
+  const title = document.getElementById("skill-detail-title");
   title.replaceChildren(
     element("span", "", skill.name || skill.id),
     skill.in_hub ? element("span", "skill-hub-tag", t("skills.in_hub")) : element("span", "skill-hub-tag is-loose", t("skills.no_hub")),
   );
-  document.getElementById("skill-dialog-desc").textContent = skill.description || "";
-  const paths = document.getElementById("skill-dialog-paths");
+  document.getElementById("skill-detail-desc").textContent = skill.description || "";
+  const paths = document.getElementById("skill-detail-paths");
   paths.replaceChildren();
   const pathRow = (label, kind, path) => {
     const row = element("div", "skill-path-row");
@@ -419,12 +425,11 @@ function openSkillDialog(skill) {
   for (const [source, presence] of Object.entries(skill.present || {})) {
     paths.append(pathRow(sourceLabel(source), presence.kind, presence.path));
   }
-  const body = document.getElementById("skill-dialog-body");
-  const status = document.getElementById("skill-dialog-body-status");
+  const body = document.getElementById("skill-detail-body");
+  const status = document.getElementById("skill-detail-body-status");
   body.replaceChildren();
   status.hidden = false;
   status.textContent = t("messages.loading");
-  dialog.showModal();
   api(`/api/skills/detail?id=${encodeURIComponent(skill.id)}`)
     .then((detail) => {
       body.innerHTML = markdownToHtml(detail.body || "");
@@ -439,13 +444,17 @@ function openSkillDialog(skill) {
 function renderSkillsTable(skills, agents) {
   document.getElementById("skills-count").textContent = skills.length;
   const table = document.getElementById("skills-table");
+  table.style.setProperty(
+    "--skill-agent-cols",
+    `repeat(${Math.max(agents.length, 1)}, minmax(96px, 1fr))`,
+  );
   const rows = [];
   for (const skill of skills) {
     const row = element("div", "skills-row");
     const nameCell = element("button", "skills-cell skill-name skill-expand");
     nameCell.type = "button";
     nameCell.title = skill.description || skill.id;
-    nameCell.addEventListener("click", () => openSkillDialog(skill));
+    nameCell.addEventListener("click", () => openSkillPanel(skill));
     nameCell.append(
       element("span", "", skill.name),
       skill.in_hub ? element("span", "skill-hub-tag", t("skills.in_hub")) : element("span", "skill-hub-tag is-loose", t("skills.no_hub")),
@@ -459,6 +468,10 @@ function renderSkillsTable(skills, agents) {
     row.append(element("span", "skills-cell skill-actions", ""));
     rows.push(row);
   }
+  table.style.setProperty(
+    "--skill-agent-cols",
+    `repeat(${Math.max(result.agents.length, 1)}, minmax(96px, 1fr))`,
+  );
   const head = table.querySelector(".skills-head");
   table.replaceChildren(...(head ? [head, ...rows] : rows));
 }
@@ -3455,13 +3468,6 @@ function bindControls() {
         event.preventDefault();
         applySessionRename();
       }
-    });
-  }
-  const skillDialog = document.getElementById("skill-dialog");
-  if (skillDialog) {
-    document.getElementById("skill-dialog-close").addEventListener("click", () => skillDialog.close());
-    skillDialog.addEventListener("click", (event) => {
-      if (event.target === event.currentTarget) skillDialog.close();
     });
   }
   const groupDialog = document.getElementById("session-group-dialog");
