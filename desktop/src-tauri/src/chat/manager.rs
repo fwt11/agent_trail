@@ -273,6 +273,31 @@ impl Turn {
                 .as_ref(),
         );
     }
+
+    /// 把已缓冲的助手内容落库。回合收束统一出口：成功/错误/取消/重试前都要冲刷——
+    /// 流式内容在回合进行中只存在于内存缓冲（SSE 直显），不落库的话回合一旦
+    /// 异常收束（agent 进程退出/响应丢失/换 agent 关客户端），已显示的内容就丢了。
+    /// 返回是否落了库（缓冲为空返回 false）。
+    pub fn flush_persist(&self, store: &Store, thread_id: &str) -> bool {
+        let text: String = self.assistant_text.lock().unwrap().join("");
+        let thinking: String = self.thought_text.lock().unwrap().join("");
+        let blocks_snapshot: Vec<Value> = self.blocks.lock().unwrap().clone();
+        if text.trim().is_empty() && thinking.trim().is_empty() && blocks_snapshot.is_empty() {
+            return false;
+        }
+        self.persist_assistant(store, thread_id, &text, &thinking, Some(&blocks_snapshot));
+        true
+    }
+
+    /// 回合异常收束：先冲刷已流式吐出的内容；缓冲为空时把错误文本落成一条
+    /// 助手消息（对齐 Python/oneshot 的「所有路径结尾无条件 persist」语义）。
+    fn settle_turn(turn: &TurnHandle, store: &Store, thread_id: &str, error_text: Option<&str>) {
+        if !turn.flush_persist(store, thread_id) {
+            if let Some(text) = error_text.filter(|text| !text.trim().is_empty()) {
+                turn.persist_assistant(store, thread_id, text, "", None);
+            }
+        }
+    }
 }
 
 /// 审批等待通道：decide_approval 发送决策，等待方 300s 超时按取消处理。
@@ -940,6 +965,17 @@ impl ChatManager {
             }
         }
         let _ = self.store.set_thread_source(thread_id, new_source);
+        // 取消该线程仍在飞的回合：旧客户端即将关闭，回合会在「取消」路径收束
+        // （内容先落库）；不取消的话它会走重试路径，拿旧 agent 的命令对新线程
+        // 状态重新 prompt，且 clear_buffers 会丢掉已流式吐出的内容
+        {
+            let turns = self.turns.lock().unwrap();
+            for turn in turns.values() {
+                if *turn.thread_id.lock().unwrap() == thread_id && !turn.is_finished() {
+                    turn.request_cancel();
+                }
+            }
+        }
         // 唤醒旧线程挂起审批并关闭旧 ACP 会话
         self.cancel_thread_approvals(Some(thread_id));
         let old_client = self.acp_clients.lock().unwrap().remove(thread_id);
@@ -2012,6 +2048,7 @@ async fn run_acp_turn(
     let client = match manager.ensure_acp_client(&thread, &acp_command).await {
         Ok(client) => client,
         Err(error) => {
+            Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&error.to_string()));
             turn.emit_error(&error.to_string());
             turn.finish();
             return;
@@ -2094,6 +2131,8 @@ async fn run_acp_turn(
             // 会话引用失效时可能 load 后在 prompt 才报错：丢引用新开会话
             // 重试一次，并注入本线程已有历史
             if resumed_ref.is_none() || turn.is_cancelled() {
+                // 已流式吐出的内容先落库（异常收束不清内容），缓冲为空再落错误文本
+                Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&error.to_string()));
                 turn.emit_error(&error.to_string());
                 turn.finish();
                 return;
@@ -2102,11 +2141,14 @@ async fn run_acp_turn(
             client.close().await;
             manager.drop_acp_client(&thread_id);
             let Ok(fresh) = manager.get_thread(&thread_id) else {
+                Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&error.to_string()));
                 turn.emit_error(&error.to_string());
                 turn.finish();
                 return;
             };
-            // 清空失败前已吐出的半截缓冲，避免与重试后的新回复拼接
+            // 清空失败前已吐出的半截缓冲前先落库（换会话重试不丢已显示内容），
+            // 避免与重试后的新回复拼接
+            turn.flush_persist(&manager.store, &thread_id);
             turn.clear_buffers();
             let client = match manager.ensure_acp_client(&fresh, &acp_command).await {
                 Ok(client) => client,
@@ -2131,6 +2173,7 @@ async fn run_acp_turn(
             match client.prompt_blocks(&send_blocks).await {
                 Ok(stop_reason) => stop_reason,
                 Err(retry_error) => {
+                    Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&retry_error.to_string()));
                     turn.emit_error(&retry_error.to_string());
                     turn.finish();
                     return;
@@ -2138,18 +2181,8 @@ async fn run_acp_turn(
             }
         }
     };
-    let text: String = turn.assistant_text.lock().unwrap().join("");
-    let thinking: String = turn.thought_text.lock().unwrap().join("");
-    let blocks_snapshot: Vec<Value> = turn.blocks.lock().unwrap().clone();
-    if !text.trim().is_empty() || !thinking.trim().is_empty() || !blocks_snapshot.is_empty() {
-        turn.persist_assistant(
-            &manager.store,
-            &thread_id,
-            &text,
-            &thinking,
-            Some(&blocks_snapshot),
-        );
-    }
+    // 成功收束与异常路径共用同一冲刷出口
+    turn.flush_persist(&manager.store, &thread_id);
     if let Some(session_id) = client.session_id() {
         if thread
             .acp_session_id
@@ -2823,5 +2856,119 @@ t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
         let third = manager.start_turn(&thread.id, "第二轮", &[]);
         assert!(third.is_ok(), "after finish, re-entry should succeed");
         wait_turn(&manager, &third.unwrap(), 30).await;
+    }
+
+    /// 覆写 fake agent：流式吐内容后不给 prompt 响应直接退出（模拟长回合
+    /// 结束前 agent 进程崩溃——正是线上「输出一停内容就消失」的形态）
+    fn overwrite_fake_agent_crash(home: &Path) {
+        let script = home.join("bin").join("kimi");
+        std::fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json, sys
+def send(p): sys.stdout.write(json.dumps(p, ensure_ascii=False)+"\n"); sys.stdout.flush()
+def loop():
+    for line in sys.stdin:
+        line=line.strip()
+        if not line: continue
+        msg=json.loads(line); rid=msg.get("id"); m=msg.get("method")
+        if m=="initialize": send({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1}})
+        elif m=="session/new": send({"jsonrpc":"2.0","id":rid,"result":{"sessionId":"fake-acp-crash-001"}})
+        elif m=="session/prompt":
+            send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"崩溃前思考"}}}})
+            send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"崩溃前已流式输出的回复"}}}})
+            sys.exit(1)  # 不发 prompt 响应直接退出
+        elif m=="ping": send({"jsonrpc":"2.0","id":rid,"result":{}})
+t=loop()
+"#,
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn acp_turn_error_after_streaming_persists_content() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        overwrite_fake_agent_crash(home.path());
+
+        let thread = create_kimi_thread(&manager, home.path());
+        let task_id = manager.start_turn(&thread.id, "崩溃测试", &[]).unwrap();
+        let turn = wait_turn(&manager, &task_id, 30).await;
+
+        let (events, _) = turn.snapshot_from(0);
+        assert!(events.iter().any(|event| event["type"] == "error"), "应有错误事件");
+        // 回归：异常收束也必须把已流式吐出的内容落库（否则前端「输出一停就消失」）
+        let messages = manager.store.thread_messages(&thread.id, 100).unwrap();
+        let assistant: Vec<_> = messages.iter().filter(|m| m.role == "assistant").collect();
+        assert_eq!(assistant.len(), 1, "崩溃回合的内容应恰好落一条助手消息");
+        assert!(assistant[0].text.contains("崩溃前已流式输出的回复"));
+        assert!(assistant[0].thinking.contains("崩溃前思考"));
+        assert!(!assistant[0].blocks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn switch_agent_mid_turn_persists_streamed_content() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        // 覆写为「流式吐内容后挂起不响应」的 agent：回合悬在 prompt 等待中
+        let script = home.path().join("bin").join("kimi");
+        std::fs::write(
+            &script,
+            r#"#!/usr/bin/env python3
+import json, sys, time
+def send(p): sys.stdout.write(json.dumps(p, ensure_ascii=False)+"\n"); sys.stdout.flush()
+def loop():
+    for line in sys.stdin:
+        line=line.strip()
+        if not line: continue
+        msg=json.loads(line); rid=msg.get("id"); m=msg.get("method")
+        if m=="initialize": send({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1}})
+        elif m=="session/new": send({"jsonrpc":"2.0","id":rid,"result":{"sessionId":"fake-acp-hang-001"}})
+        elif m=="session/prompt":
+            send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"挂起前已输出的进度"}}}})
+            time.sleep(600)  # 不响应 prompt，模拟长回合在飞
+        elif m=="ping": send({"jsonrpc":"2.0","id":rid,"result":{}})
+loop()
+"#,
+        )
+        .unwrap();
+        // codex 可执行占位（switch_agent 需要 resolve_executable 通过）
+        let codex = home.path().join("bin").join("codex");
+        std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let thread = create_kimi_thread(&manager, home.path());
+        let task_id = manager.start_turn(&thread.id, "切换测试", &[]).unwrap();
+        // 等内容已流式吐出（挂起回合在飞）
+        for _ in 0..50 {
+            let (events, _) = {
+                let turns = manager.turns.lock().unwrap();
+                let turn = turns.get(&task_id).cloned().expect("turn registered");
+                drop(turns);
+                turn.snapshot_from(0)
+            };
+            if events.iter().any(|event| event["type"] == "text") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        // 在飞时切换 agent：回合应在「取消」路径收束且内容落库，不得拿旧 agent 重发
+        manager.set_thread_agent(&thread.id, "codex").unwrap();
+        wait_turn(&manager, &task_id, 30).await;
+
+        let messages = manager.store.thread_messages(&thread.id, 100).unwrap();
+        let assistant: Vec<_> = messages.iter().filter(|m| m.role == "assistant").collect();
+        assert_eq!(assistant.len(), 1, "挂起回合的内容应恰好落一条助手消息");
+        assert!(assistant[0].text.contains("挂起前已输出的进度"));
+        let updated = manager.get_thread(&thread.id).unwrap();
+        assert_eq!(updated.source, "codex");
     }
 }
