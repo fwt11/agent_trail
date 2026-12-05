@@ -910,6 +910,30 @@ impl Store {
         Ok(message_id)
     }
 
+    /// 回合内增量 checkpoint：原地更新该回合 assistant 行的内容
+    /// （应用中途退出最多丢最近一个 checkpoint 周期的内容）。
+    pub fn update_chat_message_content(
+        &self,
+        message_id: i64,
+        text: &str,
+        thinking: &str,
+        blocks: Option<&Value>,
+    ) -> Result<(), rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            "UPDATE chat_messages SET text=?, thinking=?, blocks_json=? WHERE id=?",
+            params_from_iter([
+                SqlValue::from(text.to_string()),
+                SqlValue::from(if thinking.is_empty() { None } else { Some(thinking.to_string()) }),
+                SqlValue::from(blocks
+                    .filter(|value| !value.is_null())
+                    .map(|value| serde_json::to_string(value).unwrap_or_default())),
+                SqlValue::from(message_id),
+            ]),
+        )?;
+        Ok(())
+    }
+
     /// store.thread_messages：attachments/blocks_json 反序列化为 JSON。
     pub fn thread_messages(
         &self,

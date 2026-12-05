@@ -65,6 +65,10 @@ pub struct Turn {
     thought_text: Mutex<Vec<String>>,
     blocks: Mutex<Vec<Value>>,
     cancel: AtomicBool,
+    /// 本回合的 assistant 行 id（回合内增量 checkpoint 原地更新；None=尚未落过）
+    persisted_row: Mutex<Option<i64>>,
+    /// 上次落库时的内容指纹，缓冲未变时跳过 checkpoint
+    persist_sig: Mutex<(usize, usize, usize)>,
 }
 
 pub type TurnHandle = Arc<Turn>;
@@ -82,6 +86,8 @@ impl Turn {
             thought_text: Mutex::new(Vec::new()),
             blocks: Mutex::new(Vec::new()),
             cancel: AtomicBool::new(false),
+            persisted_row: Mutex::new(None),
+            persist_sig: Mutex::new((0, 0, 0)),
         })
     }
 
@@ -274,19 +280,92 @@ impl Turn {
         );
     }
 
-    /// 把已缓冲的助手内容落库。回合收束统一出口：成功/错误/取消/重试前都要冲刷——
-    /// 流式内容在回合进行中只存在于内存缓冲（SSE 直显），不落库的话回合一旦
-    /// 异常收束（agent 进程退出/响应丢失/换 agent 关客户端），已显示的内容就丢了。
-    /// 返回是否落了库（缓冲为空返回 false）。
+    /// 把内容写进本回合的 assistant 行：已有 checkpoint 行则原地更新，否则新插入
+    /// 并记住行 id。返回是否落了库。
+    pub fn persist_into(
+        &self,
+        store: &Store,
+        thread_id: &str,
+        text: &str,
+        thinking: &str,
+        blocks: Option<&Vec<Value>>,
+    ) -> bool {
+        let blocks_value = blocks
+            .filter(|blocks| !blocks.is_empty())
+            .map(|blocks| Value::Array(blocks.clone()));
+        let empty = text.trim().is_empty()
+            && thinking.trim().is_empty()
+            && blocks_value
+                .as_ref()
+                .and_then(|value| value.as_array())
+                .map(Vec::is_empty)
+                .unwrap_or(true);
+        let mut row = self.persisted_row.lock().unwrap();
+        match *row {
+            Some(id) => {
+                if store
+                    .update_chat_message_content(id, text, thinking, blocks_value.as_ref())
+                    .is_err()
+                {
+                    return false;
+                }
+                true
+            }
+            None => {
+                if empty {
+                    return false;
+                }
+                match store.append_chat_message(
+                    thread_id,
+                    "assistant",
+                    text,
+                    &crate::store::utc_now(),
+                    None,
+                    thinking,
+                    blocks_value.as_ref(),
+                ) {
+                    Ok(id) => {
+                        *row = Some(id);
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
+        }
+    }
+
+    /// 回合收束统一出口：把已缓冲内容写进本回合行（成功/错误/取消/重试前都要冲刷）。
+    /// 返回是否落了库（缓冲为空且从未落过返回 false）。
     pub fn flush_persist(&self, store: &Store, thread_id: &str) -> bool {
         let text: String = self.assistant_text.lock().unwrap().join("");
         let thinking: String = self.thought_text.lock().unwrap().join("");
         let blocks_snapshot: Vec<Value> = self.blocks.lock().unwrap().clone();
-        if text.trim().is_empty() && thinking.trim().is_empty() && blocks_snapshot.is_empty() {
-            return false;
+        self.persist_into(store, thread_id, &text, &thinking, Some(&blocks_snapshot))
+    }
+
+    /// 回合内增量 checkpoint（checkpoint 定时器每 5s 调一次）：缓冲有变化才写。
+    /// 对齐各 agent CLI 的逐事件落盘习惯——应用中途退出最多丢一个周期。
+    pub fn checkpoint_tick(&self, store: &Store, thread_id: &str) {
+        if self.is_finished() {
+            return;
         }
-        self.persist_assistant(store, thread_id, &text, &thinking, Some(&blocks_snapshot));
-        true
+        let text: String = self.assistant_text.lock().unwrap().join("");
+        let thinking: String = self.thought_text.lock().unwrap().join("");
+        let blocks_len = self.blocks.lock().unwrap().len();
+        let sig = (text.len(), thinking.len(), blocks_len);
+        if *self.persist_sig.lock().unwrap() == sig && self.persisted_row.lock().unwrap().is_some() {
+            return; // 内容没变化（如工具长时间静默执行中）
+        }
+        let blocks_snapshot: Vec<Value> = self.blocks.lock().unwrap().clone();
+        if self.persist_into(store, thread_id, &text, &thinking, Some(&blocks_snapshot)) {
+            *self.persist_sig.lock().unwrap() = sig;
+        }
+    }
+
+    /// 重试路径专用：已冲刷的旧尝试行与本回合脱钩，后续内容另起一行
+    pub fn reset_persist_row(&self) {
+        *self.persisted_row.lock().unwrap() = None;
+        *self.persist_sig.lock().unwrap() = (0, 0, 0);
     }
 
     /// 回合异常收束：先冲刷已流式吐出的内容；缓冲为空时把错误文本落成一条
@@ -2033,6 +2112,34 @@ impl ChatManager {
 
 // ---- 独立回合任务 ----
 
+/// checkpoint 定时器守卫：回合任务任何路径退出（含早退/panic）自动停表
+struct CheckpointGuard {
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for CheckpointGuard {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// 回合内增量落库定时器：每 5s 把缓冲内容原地写进本回合 assistant 行。
+fn spawn_checkpoint(turn: TurnHandle, store: Arc<Store>, thread_id: String) -> CheckpointGuard {
+    let task = tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(5));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        ticker.tick().await; // interval 首个 tick 立即返回，跳过
+        loop {
+            ticker.tick().await;
+            if turn.is_finished() {
+                break;
+            }
+            turn.checkpoint_tick(&store, &thread_id);
+        }
+    });
+    CheckpointGuard { task }
+}
+
 /// ACP 回合：复用线程的长驻会话，prompt 阻塞至 stopReason。
 #[allow(clippy::too_many_arguments)]
 async fn run_acp_turn(
@@ -2045,6 +2152,7 @@ async fn run_acp_turn(
     attachments: Vec<Value>,
 ) {
     let thread_id = thread.id.clone();
+    let _checkpoint = spawn_checkpoint(turn.clone(), manager.store.clone(), thread_id.clone());
     let client = match manager.ensure_acp_client(&thread, &acp_command).await {
         Ok(client) => client,
         Err(error) => {
@@ -2147,8 +2255,9 @@ async fn run_acp_turn(
                 return;
             };
             // 清空失败前已吐出的半截缓冲前先落库（换会话重试不丢已显示内容），
-            // 避免与重试后的新回复拼接
+            // 避免与重试后的新回复拼接；落库行与本回合脱钩，重试内容另起一行
             turn.flush_persist(&manager.store, &thread_id);
+            turn.reset_persist_row();
             turn.clear_buffers();
             let client = match manager.ensure_acp_client(&fresh, &acp_command).await {
                 Ok(client) => client,
@@ -2210,6 +2319,7 @@ async fn run_oneshot_turn(
     attachments: Vec<Value>,
 ) {
     let thread_id = thread.id.clone();
+    let _checkpoint = spawn_checkpoint(turn.clone(), manager.store.clone(), thread_id.clone());
     let mut prompt = prompt;
     let mut attachments = attachments;
     let already_has_history_seed = attachments
@@ -2279,7 +2389,7 @@ async fn run_oneshot_turn(
         Ok(child) => child,
         Err(error) => {
             let text = format!("failed to start {}: {error}", backend.executable);
-            turn.persist_assistant(&manager.store, &thread_id, &text, "", None);
+            turn.persist_into(&manager.store, &thread_id, &text, "", None);
             turn.emit_error(&format!("failed to start agent: {error}"));
             turn.finish();
             return;
@@ -2396,12 +2506,12 @@ async fn run_oneshot_turn(
     }
     if let Some(error_text) = error_text {
         if assistant_parts.is_empty() {
-            turn.persist_assistant(&manager.store, &thread_id, &error_text, "", None);
+            turn.persist_into(&manager.store, &thread_id, &error_text, "", None);
         }
     } else if !assistant_parts.is_empty() {
         let thinking = turn.thought_text.lock().unwrap().join("");
         let blocks_snapshot = turn.blocks.lock().unwrap().clone();
-        turn.persist_assistant(
+        turn.persist_into(
             &manager.store,
             &thread_id,
             &assistant_parts
@@ -2908,14 +3018,9 @@ t=loop()
         assert!(!assistant[0].blocks.is_empty());
     }
 
-    #[tokio::test]
-    async fn switch_agent_mid_turn_persists_streamed_content() {
-        let _guard = E2E_MUTEX.lock().unwrap();
-        let home = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
-        let manager = make_manager(home.path(), data.path());
-        // 覆写为「流式吐内容后挂起不响应」的 agent：回合悬在 prompt 等待中
-        let script = home.path().join("bin").join("kimi");
+    /// 「流式吐内容后挂起不响应」的 agent：回合悬在 prompt 等待中（模拟长回合在飞）
+    fn overwrite_fake_agent_hang(home: &Path) {
+        let script = home.join("bin").join("kimi");
         std::fs::write(
             &script,
             r#"#!/usr/bin/env python3
@@ -2936,6 +3041,15 @@ loop()
 "#,
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn switch_agent_mid_turn_persists_streamed_content() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        overwrite_fake_agent_hang(home.path());
         // codex 可执行占位（switch_agent 需要 resolve_executable 通过）
         let codex = home.path().join("bin").join("codex");
         std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
@@ -2970,5 +3084,68 @@ loop()
         assert!(assistant[0].text.contains("挂起前已输出的进度"));
         let updated = manager.get_thread(&thread.id).unwrap();
         assert_eq!(updated.source, "codex");
+    }
+
+    #[tokio::test]
+    async fn checkpoint_reuses_single_row_per_turn() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        overwrite_fake_agent_hang(home.path());
+
+        let thread = create_kimi_thread(&manager, home.path());
+        let task_id = manager.start_turn(&thread.id, "checkpoint 测试", &[]).unwrap();
+        let mut turn = None;
+        for _ in 0..50 {
+            {
+                let turns = manager.turns.lock().unwrap();
+                if let Some(handle) = turns.get(&task_id) {
+                    let (events, _) = handle.snapshot_from(0);
+                    if events.iter().any(|event| event["type"] == "text") {
+                        turn = Some(handle.clone());
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let turn = turn.expect("text event should arrive");
+
+        // 模拟两次 checkpoint tick：必须复用同一行，不得每次插入新行
+        turn.checkpoint_tick(&manager.store, &thread.id);
+        turn.checkpoint_tick(&manager.store, &thread.id);
+        let rows = manager
+            .store
+            .thread_messages(&thread.id, 100)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.role == "assistant")
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "checkpoint 必须原地更新同一行");
+        let checkpoint_id = rows[0].id;
+        assert!(rows[0].text.contains("挂起前已输出的进度"));
+
+        // 回合收束（换 agent 触发取消路径）：终写复用同一行
+        let codex = home.path().join("bin").join("codex");
+        std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        manager.set_thread_agent(&thread.id, "codex").unwrap();
+        wait_turn(&manager, &task_id, 30).await;
+
+        let rows = manager
+            .store
+            .thread_messages(&thread.id, 100)
+            .unwrap()
+            .into_iter()
+            .filter(|m| m.role == "assistant")
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 1, "终写不得另起新行");
+        assert_eq!(rows[0].id, checkpoint_id, "终写应复用 checkpoint 行");
+        assert!(rows[0].text.contains("挂起前已输出的进度"));
     }
 }
