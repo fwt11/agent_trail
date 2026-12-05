@@ -1217,7 +1217,7 @@ const MESSAGE_ACTION_ICONS = Object.freeze({
   regen: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.7-3.95M13.5 1.5v3h-3"/></svg>',
 });
 
-function makeMessageNode(role, html, { streaming = false, agent = null, showMeta = true } = {}) {
+function makeMessageNode(role, html, { streaming = false, agent = null, showMeta = true, ts = "" } = {}) {
   // 布局参照主流聊天界面：用户消息=右侧气泡；助手消息=靠左，左上角
   // 只放 agent 图标（不渲染 "你/AGENT" 文字标签）。
   const node = element("div", `chat-msg role-${role}${streaming ? " is-streaming" : ""}`);
@@ -1229,7 +1229,41 @@ function makeMessageNode(role, html, { streaming = false, agent = null, showMeta
   const body = element("div", "md-body");
   body.innerHTML = html;
   node.append(body);
+  if (ts) node.append(makeMsgTimeLine(role, ts, null));
   return node;
+}
+
+// 消息时间行：跨天显示 日期+时间，当天只显示 HH:mm；title 悬浮完整时间
+function makeMsgTimeLine(role, ts, durationMs) {
+  const date = new Date(ts);
+  const valid = !Number.isNaN(date.getTime());
+  const sameDay = valid && localDay(ts) === localDay(new Date().toISOString());
+  const timeText = valid
+    ? (sameDay ? formatTime(ts) : `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")} ${formatTime(ts)}`)
+    : "";
+  const line = element("div", "chat-msg-time");
+  if (role === "user") {
+    line.textContent = valid ? t("chat.msg_time_sent", { time: timeText }) : "";
+  } else {
+    const duration = durationMs != null && durationMs > 0 ? formatDuration(durationMs) : null;
+    line.textContent = valid
+      ? (duration
+          ? t("chat.msg_time_done", { time: timeText, duration })
+          : timeText)
+      : (duration ? t("chat.msg_duration_only", { duration }) : "");
+  }
+  if (valid) line.title = formatFullTime(ts);
+  return line;
+}
+
+// 耗时：m:ss / h:mm:ss（语言中立）
+function formatDuration(ms) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const seconds = total % 60;
+  const minutes = Math.floor(total / 60) % 60;
+  const hours = Math.floor(total / 3600);
+  const pad = (n) => String(n).padStart(2, "0");
+  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
 }
 
 // 消息动作行：用户=编辑+删除；助手=重新生成（仅本线程消息，底层只读无动作）
@@ -1728,6 +1762,7 @@ async function selectThread(threadId) {
       const node = makeMessageNode(item.role, markdownToHtml(item.text), {
         agent: source,
         showMeta: !(item.role === "assistant" && prevSpeaker === source),
+        ts: item.ts || "",
       });
       node.classList.add("is-underlay");
       container.append(node);
@@ -1746,11 +1781,17 @@ async function selectThread(threadId) {
     let node;
     if (item.role === "assistant") {
       const blocks = normalizeMessageBlocks(item);
-      node = makeAssistantBlocksNode(blocks, { agent: thread.source, showMeta });
+      node = makeAssistantBlocksNode(blocks, {
+        agent: thread.source,
+        showMeta,
+        ts: item.ts || "",
+        durationMs: item.duration_ms,
+      });
     } else {
       node = makeMessageNode(item.role, markdownToHtml(item.text), {
         agent: thread.source,
         showMeta,
+        ts: item.ts || "",
       });
     }
     // 消息动作（图标，悬停浮现）：用户=编辑+删除；助手=重新生成。
@@ -1885,7 +1926,9 @@ async function regenerateFrom(thread, userMsg) {
   const attachmentsPayload = (userMsg.attachments || [])
     .filter((att) => att.path)
     .map((att) => ({ kind: att.kind || "upload", name: att.name, path: att.path, mime: att.mime }));
-  const bubble = makeMessageNode("user", markdownToHtml(userMsg.text));
+  const bubble = makeMessageNode("user", markdownToHtml(userMsg.text), {
+    ts: new Date().toISOString(),
+  });
   if (attachmentsPayload.length) {
     renderMessageAttachments(bubble, attachmentsPayload, { previewByUrl: false });
   }
@@ -2649,7 +2692,7 @@ function renderBlocksInto(blocksHost, blocks, { streaming = false } = {}) {
   });
 }
 
-function makeAssistantBlocksNode(blocks, { streaming = false, agent = null, showMeta = true } = {}) {
+function makeAssistantBlocksNode(blocks, { streaming = false, agent = null, showMeta = true, ts = "", durationMs = null } = {}) {
   const node = element("div", `chat-msg role-assistant${streaming ? " is-streaming" : ""}`);
   if (agent && showMeta) {
     const meta = element("div", "chat-msg-meta");
@@ -2659,6 +2702,7 @@ function makeAssistantBlocksNode(blocks, { streaming = false, agent = null, show
   const blocksHost = element("div", "chat-msg-blocks");
   renderBlocksInto(blocksHost, blocks, { streaming });
   node.append(blocksHost);
+  if (!streaming && ts) node.append(makeMsgTimeLine("assistant", ts, durationMs));
   return node;
 }
 
@@ -2772,7 +2816,9 @@ async function sendPrompt() {
     showToast(t("chat.attachment_failed"));
     return;
   }
-  const bubble = makeMessageNode("user", markdownToHtml(prompt));
+  const bubble = makeMessageNode("user", markdownToHtml(prompt), {
+    ts: new Date().toISOString(),
+  });
   renderMessageAttachments(bubble, attachmentsPayload.map((item) => ({ ...item, kind: item.kind })), { previewByUrl: false });
   const container = document.getElementById("chat-messages");
   container.append(bubble);
