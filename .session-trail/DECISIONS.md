@@ -118,3 +118,5 @@
      `StatusNotifierItem` + `com.canonical.dbusmenu`（`tray_sni.rs`，保总线名注册、`AboutToShow`
      dirty-flag、`LayoutUpdated` + `ItemsPropertiesUpdated` 双通道）；单实例走
      `tauri-plugin-single-instance`，开机自启走 `tauri-plugin-autostart`。
+- 2026-12-05 桌面版更新检查不走 PyPI/tauri-plugin-updater：deb 单二进制无安全自升级通道，改为查本仓库 GitHub Releases 且只认 `desktop-v` 前缀 tag（Python 版裸 vX.Y.Z 不受影响）；`SESSION_TRAIL_UPDATE_URL` 可覆盖端点，`SESSION_TRAIL_NO_UPDATE_CHECK` 关启动后台刷新，永不静默自动更新——`update` 命令只打印手动 dpkg -i 提示
+- 2026-12-05 桌面版 `--no-content-index` 不再连坐关闭 chat（对齐 Python 语义：正文索引关闭时chat still works）；项目记忆由 `--no-memory`/`SESSION_TRAIL_NO_MEMORY` 单独开关
