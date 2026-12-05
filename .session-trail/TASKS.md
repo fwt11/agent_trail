@@ -23,6 +23,9 @@
 - [x] Rust + Tauri v2 桌面版 M2：chat/ACP 客户端（多线程流式/审批/SSE 重放）、handoff/overlay、附件双通道与 Tauri 原生拖拽桥、quota 采集、版本更新检查（2026-12-05，M2-8 ACP e2e 6 测试）
 - [x] 桌面版与 Python 版最后三处功能缺口补齐（rust 分支 ea99fd9..0386262）：① `--no-memory`/SESSION_TRAIL_NO_MEMORY 开关 + `--no-content-index` 不再连坐 chat；② `scan`/`list` CLI 子命令（list 与 Python 全字段对照一致）+ 修 SessionFilter::default limit=0 潜在 bug；③ 真实更新检查（GitHub Releases 只认 `desktop-v` tag，/api/update/status 缓存态 + check 强制查 + serve 启动后台刷新）
 - [x] Rust + Tauri v2 桌面版 M3（部分）：deb 打包 package.sh + release 验证（2026-12-04，d70fc41）；AppImage（需 appimagetool）、tauri-plugin-updater 签名、Windows/macOS 验证仍待做
-- [ ] 发布首个桌面 Release：打 `desktop-v0.1.0` tag + 上传 deb（此后应用内更新检查开始工作）
+- [x] 0.2.0 会话管理四功能：改名/隐藏删除/单分组/标题检索（Rust 后端专属，前端 session_actions 能力开关；1121ab5..85ea409 + 8f8676f 版本号，54 测试全绿；SessionFilter::default limit=0 潜在 bug 顺手修掉）
+- [x] 聊天回合内容丢失修复（线上回归：minimax 长回合输出一停就消失）：根因是 ACP 回合只在成功路径落库、中途退出内容仅存内存；da37d05 对齐 Python 收束必落库 + 9d075e8 回合内 5s 增量 checkpoint（原地更新单行，超 Python 版）；换 Agent 取消在飞回合防旧 agent 重发；丢失数据从 minimax 本地库人工捞回 3 回合（库已备份 .bak-recover-20261205）
+- [x] Python 版卸载（pyapp 0.9.12）→ 桌面版 deb 0.2.0 上岗（2026-12-05）
+- [ ] 发布首个桌面 Release：打 `desktop-v0.2.0` tag + 上传 deb（此后应用内更新检查开始工作）
 
 - [ ] 处理源会话遗留的 6 条待办（详见交接简报）（来自 zcode 交接）
