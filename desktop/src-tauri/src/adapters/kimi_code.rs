@@ -191,6 +191,7 @@ impl Adapter for KimiCodeAdapter {
                 });
             let created = state_field("createdAt").filter(|value| !value.is_null());
             sessions.push(ActivitySession {
+                    group_id: None,
                 source: self.source().to_string(),
                 session_id,
                 workdir,

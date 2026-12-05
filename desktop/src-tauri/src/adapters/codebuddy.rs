@@ -209,6 +209,7 @@ impl Adapter for CodeBuddyAdapter {
                 continue;
             };
             sessions.push(ActivitySession {
+                    group_id: None,
                 source: self.source().to_string(),
                 session_id: session_id.clone(),
                 workdir: workdir.to_string(),

@@ -183,6 +183,7 @@ impl Adapter for PiAdapter {
                 timestamps.iter().max().cloned().unwrap()
             };
             sessions.push(ActivitySession {
+                    group_id: None,
                 source: self.source().to_string(),
                 session_id: match header.get("id") {
                     Some(Value::String(text)) => text.clone(),

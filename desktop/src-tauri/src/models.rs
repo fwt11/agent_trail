@@ -41,10 +41,23 @@ pub struct ActivitySession {
     pub source_fingerprint: String,
     #[serde(default)]
     pub last_scanned_at: String,
+    /// 用户分组（session_overlays 覆盖层；不属于适配器派生数据）
+    #[serde(default)]
+    pub group_id: Option<String>,
 }
 
 fn default_missing() -> String {
     "missing".to_string()
+}
+
+/// 会话分组（session_groups 表行 + 可见成员计数；Rust 版专属功能）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionGroup {
+    pub id: String,
+    pub name: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub count: i64,
 }
 fn default_none_kind() -> String {
     "none".to_string()
@@ -176,6 +189,8 @@ pub struct SessionFilter {
     pub workdir: Option<String>,
     #[serde(default)]
     pub query: Option<String>,
+    #[serde(default)]
+    pub group: Option<String>,
     #[serde(default = "default_limit")]
     pub limit: i64,
     #[serde(default)]
@@ -192,6 +207,7 @@ impl Default for SessionFilter {
             sources: Vec::new(),
             workdir: None,
             query: None,
+            group: None,
             limit: default_limit(),
             offset: 0,
         }

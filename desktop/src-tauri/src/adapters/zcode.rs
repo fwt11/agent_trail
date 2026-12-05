@@ -328,6 +328,7 @@ impl Adapter for ZCodeAdapter {
             }
             let updated_max = updated_values.iter().max().cloned().unwrap_or(updated_at);
             sessions.push(ActivitySession {
+                    group_id: None,
                 source: self.source().to_string(),
                 session_id: session_id.clone(),
                 workdir: workdir.to_string(),

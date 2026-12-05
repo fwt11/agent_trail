@@ -169,6 +169,7 @@ pub async fn sessions(
     let filters = crate::models::SessionFilter {
         since,
         until,
+        group: None, // Step2 接 /api/sessions?group= 参数
         sources,
         workdir,
         query: text,

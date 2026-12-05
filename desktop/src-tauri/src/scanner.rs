@@ -200,6 +200,7 @@ mod tests {
             sessions: ids
                 .iter()
                 .map(|id| crate::models::ActivitySession {
+                    group_id: None,
                     source: source.to_string(),
                     session_id: id.to_string(),
                     workdir: "/w".to_string(),

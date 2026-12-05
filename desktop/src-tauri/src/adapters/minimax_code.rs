@@ -271,6 +271,7 @@ impl Adapter for MiniMaxCodeAdapter {
                 }
             });
             sessions.push(ActivitySession {
+                    group_id: None,
                 source: self.source().to_string(),
                 session_id,
                 workdir,

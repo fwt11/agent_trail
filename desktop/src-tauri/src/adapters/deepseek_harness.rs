@@ -267,6 +267,7 @@ impl Adapter for DeepSeekHarnessAdapter {
             };
             let title = index.and_then(|(title, _)| title.clone());
             sessions.push(ActivitySession {
+                    group_id: None,
                 source: self.source().to_string(),
                 session_id,
                 workdir,

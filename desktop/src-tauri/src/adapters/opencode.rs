@@ -92,6 +92,7 @@ impl OpenCodeAdapter {
             .map(|value| sql_to_json(value))
             .and_then(|value| to_utc_iso(&value));
         Ok(ActivitySession {
+                    group_id: None,
             source: self.source().to_string(),
             session_id: session_id.to_string(),
             workdir,

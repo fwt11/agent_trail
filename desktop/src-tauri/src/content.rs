@@ -256,6 +256,7 @@ mod tests {
                     let path = entry.path();
                     if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
                         sessions.push(crate::models::ActivitySession {
+                    group_id: None,
                             source: self.source().to_string(),
                             session_id: path.file_stem().unwrap().to_string_lossy().into_owned(),
                             workdir: "/w".to_string(),
@@ -344,6 +345,7 @@ mod tests {
 
         // 先入库会话元数据
         let session = crate::models::ActivitySession {
+                    group_id: None,
             source: "fake-content".to_string(),
             session_id: "s1".to_string(),
             workdir: "/w".to_string(),

@@ -195,6 +195,7 @@ impl Adapter for CodexAdapter {
                 _ => None,
             };
             sessions.push(ActivitySession {
+                    group_id: None,
                 source: self.source().to_string(),
                 session_id,
                 workdir: workdir_text,
@@ -252,6 +253,7 @@ impl Adapter for CodexAdapter {
                 .map_err(|error| format!("mtime rollout: {error}"))?;
             let updated = format_iso(chrono::DateTime::<chrono::Utc>::from(mtime));
             sessions.push(ActivitySession {
+                    group_id: None,
                 source: self.source().to_string(),
                 session_id,
                 workdir: cwd,

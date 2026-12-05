@@ -160,6 +160,21 @@ impl Store {
                 decided_at TEXT
             );
             CREATE INDEX IF NOT EXISTS chat_approvals_thread ON chat_approvals(thread_id, status);
+            CREATE TABLE IF NOT EXISTS session_groups (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS session_overlays (
+                source TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                title_override TEXT,
+                hidden INTEGER NOT NULL DEFAULT 0,
+                group_id TEXT,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (source, session_id)
+            );
+            CREATE INDEX IF NOT EXISTS session_overlays_group ON session_overlays(group_id);
         ",
         )?;
         // 旧库追加列（SQLite 无 ADD COLUMN IF NOT EXISTS，重复执行报错即列已存在）
@@ -258,49 +273,64 @@ impl Store {
         Ok(())
     }
 
+    /// 会话查询：sessions LEFT JOIN session_overlays（用户改名/隐藏/分组覆盖层，
+    /// 免疫 replace_source 重扫）。别名 display_title/overlay_group 避开按列名取值的冲突。
+    const SESSIONS_FROM: &'static str = "sessions s \
+         LEFT JOIN session_overlays o ON o.source = s.source AND o.session_id = s.session_id";
+    const SESSIONS_OVERLAY_COLUMNS: &'static str = "s.*, \
+         COALESCE(o.title_override, s.title) AS display_title, \
+         o.group_id AS overlay_group";
+
     pub fn list_sessions(&self, filters: &SessionFilter) -> Result<Vec<ActivitySession>, rusqlite::Error> {
-        let mut clauses: Vec<String> = Vec::new();
+        let mut clauses: Vec<String> = vec!["COALESCE(o.hidden, 0) = 0".to_string()];
         let mut parameters: Vec<SqlValue> = Vec::new();
         if let Some(since) = &filters.since {
-            clauses.push("updated_at >= ?".to_string());
+            clauses.push("s.updated_at >= ?".to_string());
             parameters.push(SqlValue::from(since.clone()));
         }
         if let Some(until) = &filters.until {
-            clauses.push("updated_at < ?".to_string());
+            clauses.push("s.updated_at < ?".to_string());
             parameters.push(SqlValue::from(until.clone()));
         }
         if !filters.sources.is_empty() {
             let placeholders = vec!["?"; filters.sources.len()].join(",");
-            clauses.push(format!("source IN ({placeholders})"));
+            clauses.push(format!("s.source IN ({placeholders})"));
             parameters.extend(filters.sources.iter().map(|s| SqlValue::from(s.clone())));
         }
         if let Some(workdir) = &filters.workdir {
-            clauses.push("workdir_normalized = ?".to_string());
+            clauses.push("s.workdir_normalized = ?".to_string());
             parameters.push(SqlValue::from(workdir.clone()));
         }
         if let Some(query) = filters.query.as_deref().filter(|q| !q.is_empty()) {
             let escaped = escape_like(query);
             let pattern = format!("%{escaped}%");
             clauses.push(
-                "(title LIKE ? ESCAPE '\\' OR workdir LIKE ? ESCAPE '\\')".to_string(),
+                "(COALESCE(o.title_override, s.title) LIKE ? ESCAPE '\\' \
+                 OR s.workdir LIKE ? ESCAPE '\\')".to_string(),
             );
             parameters.push(SqlValue::from(pattern.clone()));
             parameters.push(SqlValue::from(pattern));
         }
-        let where_clause = if clauses.is_empty() {
-            String::new()
-        } else {
-            format!("WHERE {}", clauses.join(" AND "))
-        };
+        // group: None=全部；Some("none")=未分组；其他=指定分组 id
+        match filters.group.as_deref() {
+            Some("none") => clauses.push("o.group_id IS NULL".to_string()),
+            Some(group_id) => {
+                clauses.push("o.group_id = ?".to_string());
+                parameters.push(SqlValue::from(group_id.to_string()));
+            }
+            None => {}
+        }
+        let where_clause = format!("WHERE {}", clauses.join(" AND "));
         parameters.push(SqlValue::from(filters.limit));
         parameters.push(SqlValue::from(filters.offset));
         let connection = self.connection.lock().unwrap();
         let mut statement = connection.prepare(&format!(
-            "SELECT {} FROM sessions {where_clause} \
-             ORDER BY updated_at DESC, source, session_id LIMIT ? OFFSET ?",
-            COLUMNS.join(", ")
+            "SELECT {} FROM {} {where_clause} \
+             ORDER BY s.updated_at DESC, s.source, s.session_id LIMIT ? OFFSET ?",
+            Self::SESSIONS_OVERLAY_COLUMNS,
+            Self::SESSIONS_FROM,
         ))?;
-        let rows = statement.query_map(params_from_iter(parameters.iter()), row_to_record)?;
+        let rows = statement.query_map(params_from_iter(parameters.iter()), row_to_record_with_overlay)?;
         rows.collect()
     }
 
@@ -311,12 +341,13 @@ impl Store {
     ) -> Result<Option<ActivitySession>, rusqlite::Error> {
         let connection = self.connection.lock().unwrap();
         let mut statement = connection.prepare(&format!(
-            "SELECT {} FROM sessions WHERE source=? AND session_id=?",
-            COLUMNS.join(", ")
+            "SELECT {} FROM {} WHERE s.source=? AND s.session_id=?",
+            Self::SESSIONS_OVERLAY_COLUMNS,
+            Self::SESSIONS_FROM,
         ))?;
         let mut rows = statement.query_map(
             params_from_iter([SqlValue::from(source.to_string()), SqlValue::from(session_id.to_string())]),
-            row_to_record,
+            row_to_record_with_overlay,
         )?;
         match rows.next() {
             Some(row) => Ok(Some(row?)),
@@ -477,9 +508,12 @@ impl Store {
                 .collect::<Vec<_>>()
                 .join(" AND ");
             let Ok(mut statement) = connection.prepare(
-                "SELECT source, session_id, seq, role, \
+                "SELECT message_fts.source, message_fts.session_id, message_fts.seq, message_fts.role, \
                  snippet(message_fts, 0, '<mark>', '</mark>', '…', 16) \
-                 FROM message_fts WHERE message_fts MATCH ? \
+                 FROM message_fts \
+                 JOIN sessions s ON s.source = message_fts.source AND s.session_id = message_fts.session_id \
+                 LEFT JOIN session_overlays o ON o.source = s.source AND o.session_id = s.session_id \
+                 WHERE message_fts MATCH ? AND COALESCE(o.hidden, 0) = 0 \
                  ORDER BY rank LIMIT ?",
             ) else {
                 return search_content_like(&connection, query, limit);
@@ -571,7 +605,10 @@ impl Store {
 
     pub fn session_count(&self) -> Result<i64, rusqlite::Error> {
         let connection = self.connection.lock().unwrap();
-        let mut statement = connection.prepare("SELECT COUNT(*) FROM sessions")?;
+        let mut statement = connection.prepare(&format!(
+            "SELECT COUNT(*) FROM {} WHERE COALESCE(o.hidden, 0) = 0",
+            Self::SESSIONS_FROM,
+        ))?;
         statement.query_row([], |row| row.get(0))
     }
 
@@ -593,6 +630,140 @@ impl Store {
             })
         })?;
         rows.collect()
+    }
+
+    // ---- 会话覆盖层（改名/隐藏/分组；独立于 replace_source 的重扫全列覆盖） ----
+
+    /// 单字段覆盖 upsert：只动本字段 + updated_at，保留其他覆盖字段。
+    /// `column` 仅由下方三个方法的字面量传入，无注入面。
+    fn upsert_overlay_field(
+        &self,
+        source: &str,
+        session_id: &str,
+        column: &str,
+        value: SqlValue,
+    ) -> Result<(), rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            &format!(
+                "INSERT INTO session_overlays (source, session_id, {column}, updated_at) \
+                 VALUES (?,?,?,?) \
+                 ON CONFLICT(source, session_id) DO UPDATE SET \
+                 {column}=excluded.{column}, updated_at=excluded.updated_at"
+            ),
+            params_from_iter([
+                SqlValue::from(source.to_string()),
+                SqlValue::from(session_id.to_string()),
+                value,
+                SqlValue::from(utc_now()),
+            ]),
+        )?;
+        Ok(())
+    }
+
+    /// 用户改名：title 覆盖适配器派生标题（list/get 经 COALESCE 应用）。
+    pub fn rename_session(&self, source: &str, session_id: &str, title: &str) -> Result<(), rusqlite::Error> {
+        self.upsert_overlay_field(source, session_id, "title_override", SqlValue::from(title.to_string()))
+    }
+
+    /// 隐藏/恢复会话（删除=隐藏；源文件不动，重扫不复活）。
+    pub fn set_session_hidden(&self, source: &str, session_id: &str, hidden: bool) -> Result<(), rusqlite::Error> {
+        self.upsert_overlay_field(
+            source,
+            session_id,
+            "hidden",
+            SqlValue::from(if hidden { 1_i64 } else { 0_i64 }),
+        )
+    }
+
+    /// 分配分组（group_id=None 回到未分组）。
+    pub fn assign_session_group(
+        &self,
+        source: &str,
+        session_id: &str,
+        group_id: Option<&str>,
+    ) -> Result<(), rusqlite::Error> {
+        self.upsert_overlay_field(
+            source,
+            session_id,
+            "group_id",
+            SqlValue::from(group_id.map(str::to_string)),
+        )
+    }
+
+    /// 分组是否存在（assign 校验用）。
+    pub fn group_exists(&self, group_id: &str) -> Result<bool, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        let mut statement = connection.prepare("SELECT 1 FROM session_groups WHERE id=?")?;
+        let mut rows = statement.query_map(params_from_iter([SqlValue::from(group_id.to_string())]), |row| {
+            row.get::<_, i64>(0)
+        })?;
+        Ok(rows.next().is_some())
+    }
+
+    pub fn create_group(&self, name: &str) -> Result<crate::models::SessionGroup, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        let group = crate::models::SessionGroup {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: name.to_string(),
+            created_at: utc_now(),
+            count: 0,
+        };
+        connection.execute(
+            "INSERT INTO session_groups (id, name, created_at) VALUES (?,?,?)",
+            params_from_iter([
+                SqlValue::from(group.id.clone()),
+                SqlValue::from(group.name.clone()),
+                SqlValue::from(group.created_at.clone()),
+            ]),
+        )?;
+        Ok(group)
+    }
+
+    /// 分组列表（按创建顺序）；count 只计可见成员（隐藏会话不计入）。
+    pub fn list_groups(&self) -> Result<Vec<crate::models::SessionGroup>, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        let mut statement = connection.prepare(
+            "SELECT g.id, g.name, g.created_at, COUNT(o.session_id) \
+             FROM session_groups g \
+             LEFT JOIN session_overlays o ON o.group_id = g.id AND COALESCE(o.hidden, 0) = 0 \
+             GROUP BY g.id, g.name, g.created_at \
+             ORDER BY g.created_at, g.name",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(crate::models::SessionGroup {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                created_at: row.get(2)?,
+                count: row.get(3)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// 分组重命名；返回受影响行数（0 = 组不存在）。
+    pub fn rename_group(&self, group_id: &str, name: &str) -> Result<usize, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            "UPDATE session_groups SET name=? WHERE id=?",
+            params_from_iter([SqlValue::from(name.to_string()), SqlValue::from(group_id.to_string())]),
+        )
+    }
+
+    /// 删除分组：成员回到未分组，再删组；返回删除行数（0 = 组不存在）。
+    pub fn delete_group(&self, group_id: &str) -> Result<usize, rusqlite::Error> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "UPDATE session_overlays SET group_id=NULL, updated_at=? WHERE group_id=?",
+            params_from_iter([SqlValue::from(utc_now()), SqlValue::from(group_id.to_string())]),
+        )?;
+        let deleted = transaction.execute(
+            "DELETE FROM session_groups WHERE id=?",
+            params_from_iter([SqlValue::from(group_id.to_string())]),
+        )?;
+        transaction.commit()?;
+        Ok(deleted)
     }
 
     // ---- 应用内聊天线程（chat.py / server 的持久化面） ----
@@ -1032,9 +1203,14 @@ fn search_content_like(
     limit: i64,
 ) -> Result<Vec<SearchHit>, rusqlite::Error> {
     let pattern = format!("%{}%", escape_like(query));
+    // 隐藏会话（session_overlays.hidden=1）的正文不参与命中
     let mut statement = connection.prepare(
-        "SELECT source, session_id, seq, role, text FROM content_messages \
-         WHERE text LIKE ? ESCAPE '\\' ORDER BY rowid DESC LIMIT ?",
+        "SELECT cm.source, cm.session_id, cm.seq, cm.role, cm.text \
+         FROM content_messages cm \
+         JOIN sessions s ON s.source = cm.source AND s.session_id = cm.session_id \
+         LEFT JOIN session_overlays o ON o.source = s.source AND o.session_id = s.session_id \
+         WHERE cm.text LIKE ? ESCAPE '\\' AND COALESCE(o.hidden, 0) = 0 \
+         ORDER BY cm.rowid DESC LIMIT ?",
     )?;
     let rows = statement.query_map(
         params_from_iter([SqlValue::from(pattern), SqlValue::from(limit)]),
@@ -1143,7 +1319,17 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySession> {
         adapter_version: row.get("adapter_version")?,
         source_fingerprint: row.get("source_fingerprint")?,
         last_scanned_at: row.get("last_scanned_at")?,
+        group_id: None,
     })
+}
+
+/// 带 session_overlays 覆盖层的行映射（list_sessions / get_session 专用）：
+/// title 取 COALESCE(override, 原标题)，group_id 取覆盖层。
+fn row_to_record_with_overlay(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActivitySession> {
+    let mut record = row_to_record(row)?;
+    record.title = row.get("display_title")?;
+    record.group_id = row.get("overlay_group")?;
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -1177,6 +1363,7 @@ mod tests {
             adapter_version: 1,
             source_fingerprint: "fp".to_string(),
             last_scanned_at: "2026-01-01T00:00:00+00:00".to_string(),
+            group_id: None,
         }
     }
 
@@ -1268,5 +1455,93 @@ mod tests {
         let recent = store.list_recent_workdirs(8).unwrap();
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0]["workdir"], "/home/u/proj");
+    }
+
+    #[test]
+    fn overlay_survives_rescan_and_filters() {
+        let (_dir, store) = temp_store("index.sqlite");
+        let make = |sid: &str, updated: &str| sample_session("claude-code", sid, "/home/u/proj", updated);
+
+        store.replace_source(
+            "claude-code",
+            &[make("s1", "2026-01-01T08:00:00+00:00"), make("s2", "2026-01-02T08:00:00+00:00")],
+            Some("f1"),
+            "t1",
+        )
+        .unwrap();
+
+        // 用户覆盖：改名 s1、隐藏 s2、建组并分配 s1
+        store.rename_session("claude-code", "s1", "我的改名").unwrap();
+        store.set_session_hidden("claude-code", "s2", true).unwrap();
+        let group = store.create_group("工作").unwrap();
+        store.assign_session_group("claude-code", "s1", Some(&group.id)).unwrap();
+
+        // 重扫（全列覆盖 upsert）不得冲掉覆盖层
+        store.replace_source(
+            "claude-code",
+            &[make("s1", "2026-01-03T08:00:00+00:00"), make("s2", "2026-01-04T08:00:00+00:00")],
+            Some("f2"),
+            "t2",
+        )
+        .unwrap();
+
+        // get_session 应用改名 + 分组
+        let s1 = store.get_session("claude-code", "s1").unwrap().unwrap();
+        assert_eq!(s1.title.as_deref(), Some("我的改名"));
+        assert_eq!(s1.group_id.as_deref(), Some(group.id.as_str()));
+        // 隐藏：列表与计数都不含 s2
+        let all = store.list_sessions(&crate::models::SessionFilter::default()).unwrap();
+        assert_eq!(all.len(), 1, "hidden s2 不应出现在列表");
+        assert_eq!(all[0].session_id, "s1");
+        assert_eq!(store.session_count().unwrap(), 1);
+        // query LIKE 命中覆盖后的标题（原示例标题已查不到）
+        let mut filter = crate::models::SessionFilter::default();
+        filter.query = Some("我的改名".to_string());
+        assert_eq!(store.list_sessions(&filter).unwrap().len(), 1);
+        let mut miss = crate::models::SessionFilter::default();
+        miss.query = Some("示例会话".to_string());
+        assert_eq!(store.list_sessions(&miss).unwrap().len(), 0, "原标题已被覆盖，不应命中");
+        // 分组过滤
+        let mut by_group = crate::models::SessionFilter::default();
+        by_group.group = Some(group.id.clone());
+        assert_eq!(store.list_sessions(&by_group).unwrap().len(), 1);
+        let mut ungrouped = crate::models::SessionFilter::default();
+        ungrouped.group = Some("none".to_string());
+        assert_eq!(store.list_sessions(&ungrouped).unwrap().len(), 0);
+        // 分组列表计数（可见成员）
+        let groups = store.list_groups().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].count, 1);
+        assert!(store.group_exists(&group.id).unwrap());
+        // 恢复隐藏
+        store.set_session_hidden("claude-code", "s2", false).unwrap();
+        assert_eq!(store.session_count().unwrap(), 2);
+        // 删组：成员回到未分组；再删返回 0
+        assert_eq!(store.delete_group(&group.id).unwrap(), 1);
+        assert_eq!(store.delete_group(&group.id).unwrap(), 0);
+        let s1 = store.get_session("claude-code", "s1").unwrap().unwrap();
+        assert_eq!(s1.group_id, None);
+        let mut ungrouped = crate::models::SessionFilter::default();
+        ungrouped.group = Some("none".to_string());
+        assert_eq!(store.list_sessions(&ungrouped).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn hidden_session_excluded_from_content_search() {
+        let (_dir, store) = temp_store("index.sqlite");
+        let session = sample_session("codex", "s1", "/home/u/proj", "2026-01-01T08:00:00+00:00");
+        store.replace_source("codex", &[session], Some("f"), "t").unwrap();
+        let messages = [ConversationMessage {
+            role: "user".to_string(),
+            text: "雪夜访戴 unique_token".to_string(),
+            timestamp: None,
+            kind: "text".to_string(),
+        }];
+        store
+            .index_content("codex", "s1", "/tmp/s1.jsonl", 1, 2, 1, &messages, false, "t")
+            .unwrap();
+        assert_eq!(store.search_content("unique_token", 10).unwrap().len(), 1);
+        store.set_session_hidden("codex", "s1", true).unwrap();
+        assert_eq!(store.search_content("unique_token", 10).unwrap().len(), 0, "隐藏会话正文不应命中");
     }
 }
