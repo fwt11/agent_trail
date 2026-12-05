@@ -741,6 +741,26 @@ impl Store {
         rows.collect()
     }
 
+    /// 删除线程及其全部消息/审批（应用自有数据，物理删除）；返回删除行数（0=不存在）。
+    pub fn delete_thread(&self, thread_id: &str) -> Result<usize, rusqlite::Error> {
+        let mut connection = self.connection.lock().unwrap();
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "DELETE FROM chat_messages WHERE thread_id=?",
+            params_from_iter([SqlValue::from(thread_id.to_string())]),
+        )?;
+        transaction.execute(
+            "DELETE FROM chat_approvals WHERE thread_id=?",
+            params_from_iter([SqlValue::from(thread_id.to_string())]),
+        )?;
+        let deleted = transaction.execute(
+            "DELETE FROM chat_threads WHERE id=?",
+            params_from_iter([SqlValue::from(thread_id.to_string())]),
+        )?;
+        transaction.commit()?;
+        Ok(deleted)
+    }
+
     /// 分组重命名；返回受影响行数（0 = 组不存在）。
     pub fn rename_group(&self, group_id: &str, name: &str) -> Result<usize, rusqlite::Error> {
         let connection = self.connection.lock().unwrap();
@@ -1548,6 +1568,40 @@ mod tests {
         let mut ungrouped = crate::models::SessionFilter::default();
         ungrouped.group = Some("none".to_string());
         assert_eq!(store.list_sessions(&ungrouped).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn delete_thread_removes_messages_and_approvals() {
+        let (_dir, store) = temp_store("index.sqlite");
+        let thread = crate::models::ChatThread {
+            id: "th1".to_string(),
+            source: "kimi-code".to_string(),
+            title: "待删线程".to_string(),
+            workdir: "/tmp".to_string(),
+            created_at: "2026-01-01T00:00:00+00:00".to_string(),
+            updated_at: "2026-01-01T00:00:00+00:00".to_string(),
+            session_ref: None,
+            mode: None,
+            model: None,
+            thinking: None,
+            acp_session_id: None,
+            config: Default::default(),
+            parent_ref: None,
+            overlay_ref: String::new(),
+        };
+        store.create_thread(&thread).unwrap();
+        store
+            .append_chat_message("th1", "user", "问题", "t", None, "", None)
+            .unwrap();
+        store
+            .append_chat_message("th1", "assistant", "回答", "t", None, "", None)
+            .unwrap();
+        assert_eq!(store.thread_messages("th1", 100).unwrap().len(), 2);
+
+        assert_eq!(store.delete_thread("th1").unwrap(), 1);
+        assert_eq!(store.delete_thread("th1").unwrap(), 0, "重复删除返回 0");
+        assert!(store.thread_messages("th1", 100).unwrap().is_empty());
+        assert!(store.get_thread("th1").unwrap().is_none(), "线程行应已删除");
     }
 
     #[test]

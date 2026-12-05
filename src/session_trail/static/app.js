@@ -496,6 +496,7 @@ async function loadStatus() {
     content_enabled: Boolean(status.content_enabled),
     chat_enabled: Boolean(status.chat_enabled),
     session_actions: Boolean(status.session_actions),
+    thread_actions: Boolean(status.thread_actions),
   };
   loadGroups();
   const versionBadge = document.getElementById("brand-version");
@@ -1306,6 +1307,7 @@ const chatState = {
   handoffSource: null,
   activeThreadId: null,
   activeThread: null,
+  threadQuery: "",
   // 每个线程自己的进行中回合：threadId → { taskId, abort, text, thinking }
   // 后端每线程独立 ACP 会话，多线程并发跑是常态；UI 按线程路由渲染。
   streams: {},
@@ -1403,12 +1405,26 @@ async function loadChatThreads() {
     /* 保留现有列表 */
   }
   chatState.threads = result.threads || [];
+  renderThreadList();
+}
+
+// 线程列表渲染（搜索框为纯前端过滤：标题/目录即输即滤，两版后端都可用）
+function renderThreadList() {
+  const query = chatState.threadQuery.trim().toLowerCase();
+  const visible = query
+    ? chatState.threads.filter(
+        (thread) =>
+          (thread.title || "").toLowerCase().includes(query) ||
+          (thread.workdir || "").toLowerCase().includes(query),
+      )
+    : chatState.threads;
   const list = document.getElementById("thread-list");
   list.replaceChildren();
-  document.getElementById("threads-empty").hidden = chatState.threads.length !== 0;
-  for (const thread of chatState.threads) {
-    const item = element("button", "thread-item");
-    item.type = "button";
+  document.getElementById("threads-empty").hidden = visible.length !== 0;
+  for (const thread of visible) {
+    const item = element("div", "thread-item");
+    item.tabIndex = 0;
+    item.setAttribute("role", "button");
     item.dataset.threadId = thread.id;
     if (thread.id === chatState.activeThreadId) item.classList.add("is-active");
     const body = element("span", "thread-body");
@@ -1424,8 +1440,109 @@ async function loadChatThreads() {
     );
     item.append(makeToolMark(thread.source), body);
     item.addEventListener("click", () => selectThread(thread.id).catch(() => {}));
+    item.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        selectThread(thread.id).catch(() => {});
+      }
+    });
+    attachThreadActions(item, thread, titleEl);
     list.append(item);
   }
+}
+
+// 线程条目动作（⋯）：重命名（行内）/ 删除。仅 thread_actions 能力开启时渲染
+function attachThreadActions(item, thread, titleEl) {
+  if (!state.workbench.thread_actions) return;
+  const more = element("button", "thread-more");
+  more.type = "button";
+  more.textContent = "⋯";
+  more.title = t("chat.thread_actions");
+  more.setAttribute("aria-label", t("chat.thread_actions"));
+  more.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const menu = item.querySelector(".thread-action-menu");
+    if (!menu) return;
+    const wasHidden = menu.hidden;
+    for (const other of document.querySelectorAll(".thread-action-menu")) other.hidden = true;
+    menu.hidden = !wasHidden;
+  });
+  const menu = element("div", "thread-action-menu");
+  menu.hidden = true;
+  const renameButton = element("button", "session-action-item", t("chat.thread_rename"));
+  renameButton.type = "button";
+  renameButton.addEventListener("click", (event) => {
+    event.stopPropagation();
+    menu.hidden = true;
+    renameThreadInline(item, thread, titleEl);
+  });
+  const deleteButton = element("button", "session-action-item", t("chat.thread_delete"));
+  deleteButton.type = "button";
+  deleteButton.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    menu.hidden = true;
+    if (!window.confirm(t("chat.thread_delete_confirm", { title: thread.title || t("chat.title") }))) return;
+    try {
+      await api("/api/chat/threads/delete", {
+        method: "POST",
+        body: JSON.stringify({ thread_id: thread.id }),
+      });
+      showToast(t("toast.thread_deleted"));
+      if (chatState.activeThreadId === thread.id) setChatMode("start");
+      loadChatThreads();
+    } catch (error) {
+      showToast(t("toast.thread_delete_failed"));
+    }
+  });
+  menu.append(renameButton, deleteButton);
+  item.append(more, menu);
+}
+
+function renameThreadInline(item, thread, titleEl) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.maxLength = 60;
+  input.value = thread.title || "";
+  input.className = "thread-rename-input";
+  titleEl.replaceChildren(input);
+  input.focus();
+  input.select();
+  const commit = async () => {
+    const title = input.value.trim();
+    if (!title || title === thread.title) {
+      renderThreadList();
+      return;
+    }
+    try {
+      await api("/api/chat/threads/rename", {
+        method: "POST",
+        body: JSON.stringify({ thread_id: thread.id, title }),
+      });
+      thread.title = title;
+      if (chatState.activeThreadId === thread.id) {
+        const headerTitle = document.getElementById("chat-title");
+        headerTitle.textContent = title;
+        headerTitle.title = title;
+        if (chatState.activeThread) chatState.activeThread.title = title;
+      }
+      renderThreadList();
+      showToast(t("toast.thread_renamed"));
+    } catch (error) {
+      showToast(t("toast.thread_rename_failed"));
+      renderThreadList();
+    }
+  };
+  input.addEventListener("click", (event) => event.stopPropagation());
+  input.addEventListener("keydown", (event) => {
+    event.stopPropagation();
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commit();
+    } else if (event.key === "Escape") {
+      renderThreadList();
+    }
+  });
+  input.addEventListener("blur", commit);
 }
 
 async function selectThread(threadId) {
@@ -3001,6 +3118,11 @@ function bindControls() {
       const host = menu.closest(".session-card, .session-child-wrap");
       if (!host || !host.contains(event.target)) menu.hidden = true;
     }
+    for (const menu of document.querySelectorAll(".thread-action-menu")) {
+      if (menu.hidden) continue;
+      const host = menu.closest(".thread-item");
+      if (!host || !host.contains(event.target)) menu.hidden = true;
+    }
   });
   const fileDialog = document.getElementById("file-dialog");
   if (fileDialog) {
@@ -3041,6 +3163,13 @@ function bindControls() {
       loadTimeline();
     }, 250);
   });
+  const threadSearch = document.getElementById("thread-search");
+  if (threadSearch) {
+    threadSearch.addEventListener("input", (event) => {
+      chatState.threadQuery = event.target.value;
+      renderThreadList();
+    });
+  }
   document.getElementById("segment-toggle").addEventListener("change", (event) => {
     state.collapse = event.target.checked;
     renderTimeline();

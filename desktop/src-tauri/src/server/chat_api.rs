@@ -532,6 +532,61 @@ pub async fn chat_settings(
 }
 
 /// POST /api/chat/messages/delete：回滚重问
+/// POST /api/chat/threads/rename {thread_id, title}（Rust 版专属，status.thread_actions 开关）
+pub async fn chat_threads_rename(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(chat) = state.runtime.chat.as_ref() else {
+        return chat_unavailable();
+    };
+    let Ok(payload) = payload_object(&body) else {
+        return invalid_request();
+    };
+    let Ok(thread_id) = str_field(payload, "thread_id", 128) else {
+        return invalid_request();
+    };
+    let Some(raw) = payload.get("title").and_then(Value::as_str) else {
+        return invalid_request();
+    };
+    let title = raw.trim();
+    if title.is_empty() || title.chars().count() > 60 {
+        return invalid_request();
+    }
+    match chat.rename_thread(thread_id, title) {
+        Ok(thread) => {
+            let mut response = Json(serde_json::json!({ "status": "ok", "thread": thread })).into_response();
+            super::embed::apply_security_headers(response.headers_mut());
+            response
+        }
+        Err(error) => chat_error(&error.to_string()),
+    }
+}
+
+/// POST /api/chat/threads/delete {thread_id}（物理删除线程及其消息/审批/上传目录）
+pub async fn chat_threads_delete(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(chat) = state.runtime.chat.as_ref() else {
+        return chat_unavailable();
+    };
+    let Ok(payload) = payload_object(&body) else {
+        return invalid_request();
+    };
+    let Ok(thread_id) = str_field(payload, "thread_id", 128) else {
+        return invalid_request();
+    };
+    match chat.delete_thread(thread_id) {
+        Ok(()) => {
+            let mut response = Json(serde_json::json!({ "status": "ok" })).into_response();
+            super::embed::apply_security_headers(response.headers_mut());
+            response
+        }
+        Err(error) => chat_error(&error.to_string()),
+    }
+}
+
 pub async fn chat_messages_delete(
     State(state): State<SharedState>,
     body: axum::extract::Json<Value>,

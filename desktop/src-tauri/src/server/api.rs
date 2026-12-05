@@ -128,6 +128,7 @@ pub async fn status(State(state): State<SharedState>) -> Response {
         "fts_available": runtime.store.fts_available(),
         "chat_enabled": runtime.chat_enabled,
         "session_actions": true,
+        "thread_actions": true,
         "version": env!("CARGO_PKG_VERSION"),
     }))
 }

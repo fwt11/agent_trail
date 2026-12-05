@@ -141,6 +141,8 @@ fn router(state: SharedState) -> Router {
         .route("/api/chat/agent", post(chat_api::chat_agent))
         .route("/api/chat/settings", post(chat_api::chat_settings))
         .route("/api/chat/messages/delete", post(chat_api::chat_messages_delete))
+        .route("/api/chat/threads/rename", post(chat_api::chat_threads_rename))
+        .route("/api/chat/threads/delete", post(chat_api::chat_threads_delete))
         .route("/api/chat/file", get(chat_api::chat_file))
         .route("/api/chat/handoff", post(chat_api::chat_handoff))
         .route("/api/chat/overlay", post(chat_api::chat_overlay))

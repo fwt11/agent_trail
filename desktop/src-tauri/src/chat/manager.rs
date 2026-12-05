@@ -1024,6 +1024,56 @@ impl ChatManager {
 
     // ---- 换 Agent / 回滚删除 / 设置 ----
 
+    /// 线程重命名（用户手动；与应用自动命名同一存储列）
+    pub fn rename_thread(&self, thread_id: &str, title: &str) -> Result<ChatThread, ChatError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(ChatError("title required".to_string()));
+        }
+        let title: String = title.chars().take(TITLE_MAX_CHARS).collect();
+        self.get_thread(thread_id)?;
+        self.store
+            .rename_thread(thread_id, &title, &crate::store::utc_now())
+            .map_err(|error| ChatError(error.to_string()))?;
+        self.get_thread(thread_id)
+    }
+
+    /// 删除线程：取消在飞回合与挂起审批 → 关 ACP 客户端 → 清消息/审批/线程行 →
+    /// 清 uploads。线程是应用自有数据，物理删除（与时间线会话的「隐藏」语义不同：
+    /// 会话源文件归 agent 所有，我们只敢藏；线程的每一行都是我们自己写的）。
+    pub fn delete_thread(&self, thread_id: &str) -> Result<(), ChatError> {
+        let thread = self.get_thread(thread_id)?;
+        {
+            let turns = self.turns.lock().unwrap();
+            for turn in turns.values() {
+                if *turn.thread_id.lock().unwrap() == thread_id && !turn.is_finished() {
+                    turn.request_cancel();
+                }
+            }
+        }
+        self.cancel_thread_approvals(Some(thread_id));
+        let client = self.acp_clients.lock().unwrap().remove(thread_id);
+        if let Some((client, _)) = client {
+            let client = client.clone();
+            tokio::spawn(async move {
+                client.close().await;
+            });
+        }
+        self.needs_history_recovery.lock().unwrap().remove(thread_id);
+        self.starting_threads.lock().unwrap().remove(thread_id);
+        let deleted = self
+            .store
+            .delete_thread(thread_id)
+            .map_err(|error| ChatError(error.to_string()))?;
+        if deleted == 0 {
+            return Err(ChatError("thread not found".to_string()));
+        }
+        if let Some(uploads) = self.uploads_dir.as_ref().map(|root| root.join(&thread.id)) {
+            let _ = std::fs::remove_dir_all(uploads);
+        }
+        Ok(())
+    }
+
     pub fn set_thread_agent(
         &self,
         thread_id: &str,
