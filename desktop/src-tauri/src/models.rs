@@ -174,6 +174,9 @@ pub struct ChatMessage {
     /// 按时间顺序交错的回合块：[{type: "thought"|"tool"|"text", ...}]
     #[serde(default)]
     pub blocks: Vec<Value>,
+    /// 助手回合耗时（毫秒；收束时写入；旧消息/null → 前端省略耗时）
+    #[serde(default)]
+    pub duration_ms: Option<i64>,
 }
 
 /// models.SessionFilter

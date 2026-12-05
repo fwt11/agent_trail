@@ -281,7 +281,9 @@ impl Turn {
     }
 
     /// 把内容写进本回合的 assistant 行：已有 checkpoint 行则原地更新，否则新插入
-    /// 并记住行 id。返回是否落了库。
+    /// 并记住行 id。finalize=true 表示回合收束：内容定稿、created_at 修正为结束
+    /// 时刻、落 duration_ms（checkpoint 首写的 created_at 是中途时间）。
+    /// 返回是否落了库。
     pub fn persist_into(
         &self,
         store: &Store,
@@ -289,6 +291,8 @@ impl Turn {
         text: &str,
         thinking: &str,
         blocks: Option<&Vec<Value>>,
+        finalize: bool,
+        duration_ms: Option<i64>,
     ) -> bool {
         let blocks_value = blocks
             .filter(|blocks| !blocks.is_empty())
@@ -300,16 +304,31 @@ impl Turn {
                 .and_then(|value| value.as_array())
                 .map(Vec::is_empty)
                 .unwrap_or(true);
+        let now = crate::store::utc_now();
         let mut row = self.persisted_row.lock().unwrap();
         match *row {
             Some(id) => {
-                if store
-                    .update_chat_message_content(id, text, thinking, blocks_value.as_ref())
-                    .is_err()
-                {
-                    return false;
+                let ok = if finalize {
+                    store
+                        .finalize_chat_message(
+                            id,
+                            text,
+                            thinking,
+                            blocks_value.as_ref(),
+                            &now,
+                            duration_ms.unwrap_or(0),
+                        )
+                        .is_ok()
+                } else {
+                    store
+                        .update_chat_message_content(id, text, thinking, blocks_value.as_ref())
+                        .is_ok()
+                };
+                if ok {
+                    true
+                } else {
+                    false
                 }
-                true
             }
             None => {
                 if empty {
@@ -319,13 +338,23 @@ impl Turn {
                     thread_id,
                     "assistant",
                     text,
-                    &crate::store::utc_now(),
+                    &now,
                     None,
                     thinking,
                     blocks_value.as_ref(),
                 ) {
                     Ok(id) => {
                         *row = Some(id);
+                        if finalize {
+                            let _ = store.finalize_chat_message(
+                                id,
+                                text,
+                                thinking,
+                                blocks_value.as_ref(),
+                                &now,
+                                duration_ms.unwrap_or(0),
+                            );
+                        }
                         true
                     }
                     Err(_) => false,
@@ -334,13 +363,27 @@ impl Turn {
         }
     }
 
-    /// 回合收束统一出口：把已缓冲内容写进本回合行（成功/错误/取消/重试前都要冲刷）。
+    /// 回合收束统一出口：把已缓冲内容写进本回合行（成功/错误/取消都要冲刷）。
     /// 返回是否落了库（缓冲为空且从未落过返回 false）。
-    pub fn flush_persist(&self, store: &Store, thread_id: &str) -> bool {
+    pub fn flush_persist(
+        &self,
+        store: &Store,
+        thread_id: &str,
+        finalize: bool,
+        duration_ms: Option<i64>,
+    ) -> bool {
         let text: String = self.assistant_text.lock().unwrap().join("");
         let thinking: String = self.thought_text.lock().unwrap().join("");
         let blocks_snapshot: Vec<Value> = self.blocks.lock().unwrap().clone();
-        self.persist_into(store, thread_id, &text, &thinking, Some(&blocks_snapshot))
+        self.persist_into(
+            store,
+            thread_id,
+            &text,
+            &thinking,
+            Some(&blocks_snapshot),
+            finalize,
+            duration_ms,
+        )
     }
 
     /// 回合内增量 checkpoint（checkpoint 定时器每 5s 调一次）：缓冲有变化才写。
@@ -357,7 +400,7 @@ impl Turn {
             return; // 内容没变化（如工具长时间静默执行中）
         }
         let blocks_snapshot: Vec<Value> = self.blocks.lock().unwrap().clone();
-        if self.persist_into(store, thread_id, &text, &thinking, Some(&blocks_snapshot)) {
+        if self.persist_into(store, thread_id, &text, &thinking, Some(&blocks_snapshot), false, None) {
             *self.persist_sig.lock().unwrap() = sig;
         }
     }
@@ -370,10 +413,16 @@ impl Turn {
 
     /// 回合异常收束：先冲刷已流式吐出的内容；缓冲为空时把错误文本落成一条
     /// 助手消息（对齐 Python/oneshot 的「所有路径结尾无条件 persist」语义）。
-    fn settle_turn(turn: &TurnHandle, store: &Store, thread_id: &str, error_text: Option<&str>) {
-        if !turn.flush_persist(store, thread_id) {
+    fn settle_turn(
+        turn: &TurnHandle,
+        store: &Store,
+        thread_id: &str,
+        error_text: Option<&str>,
+        duration_ms: Option<i64>,
+    ) {
+        if !turn.flush_persist(store, thread_id, true, duration_ms) {
             if let Some(text) = error_text.filter(|text| !text.trim().is_empty()) {
-                turn.persist_assistant(store, thread_id, text, "", None);
+                turn.persist_into(store, thread_id, text, "", None, true, duration_ms);
             }
         }
     }
@@ -2207,10 +2256,13 @@ async fn run_acp_turn(
 ) {
     let thread_id = thread.id.clone();
     let _checkpoint = spawn_checkpoint(turn.clone(), manager.store.clone(), thread_id.clone());
+    let turn_started = Instant::now();
+    let elapsed_ms =
+        || Some(turn_started.elapsed().as_millis() as i64);
     let client = match manager.ensure_acp_client(&thread, &acp_command).await {
         Ok(client) => client,
         Err(error) => {
-            Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&error.to_string()));
+            Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&error.to_string()), elapsed_ms());
             turn.emit_error(&error.to_string());
             turn.finish();
             return;
@@ -2300,7 +2352,7 @@ async fn run_acp_turn(
             // 重试一次，并注入本线程已有历史
             if resumed_ref.is_none() || turn.is_cancelled() {
                 // 已流式吐出的内容先落库（异常收束不清内容），缓冲为空再落错误文本
-                Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&error.to_string()));
+                Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&error.to_string()), elapsed_ms());
                 turn.emit_error(&error.to_string());
                 turn.finish();
                 return;
@@ -2309,14 +2361,14 @@ async fn run_acp_turn(
             client.close().await;
             manager.drop_acp_client(&thread_id);
             let Ok(fresh) = manager.get_thread(&thread_id) else {
-                Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&error.to_string()));
+                Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&error.to_string()), elapsed_ms());
                 turn.emit_error(&error.to_string());
                 turn.finish();
                 return;
             };
             // 清空失败前已吐出的半截缓冲前先落库（换会话重试不丢已显示内容），
             // 避免与重试后的新回复拼接；落库行与本回合脱钩，重试内容另起一行
-            turn.flush_persist(&manager.store, &thread_id);
+            turn.flush_persist(&manager.store, &thread_id, false, None);
             turn.reset_persist_row();
             turn.clear_buffers();
             let client = match manager.ensure_acp_client(&fresh, &acp_command).await {
@@ -2342,7 +2394,7 @@ async fn run_acp_turn(
             match client.prompt_blocks(&send_blocks).await {
                 Ok(stop_reason) => stop_reason,
                 Err(retry_error) => {
-                    Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&retry_error.to_string()));
+                    Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&retry_error.to_string()), elapsed_ms());
                     turn.emit_error(&retry_error.to_string());
                     turn.finish();
                     return;
@@ -2351,7 +2403,7 @@ async fn run_acp_turn(
         }
     };
     // 成功收束与异常路径共用同一冲刷出口
-    turn.flush_persist(&manager.store, &thread_id);
+    turn.flush_persist(&manager.store, &thread_id, true, elapsed_ms());
     if let Some(session_id) = client.session_id() {
         if thread
             .acp_session_id
@@ -2380,6 +2432,9 @@ async fn run_oneshot_turn(
 ) {
     let thread_id = thread.id.clone();
     let _checkpoint = spawn_checkpoint(turn.clone(), manager.store.clone(), thread_id.clone());
+    let turn_started = Instant::now();
+    let elapsed_ms =
+        || Some(turn_started.elapsed().as_millis() as i64);
     let mut prompt = prompt;
     let mut attachments = attachments;
     let already_has_history_seed = attachments
@@ -2449,7 +2504,7 @@ async fn run_oneshot_turn(
         Ok(child) => child,
         Err(error) => {
             let text = format!("failed to start {}: {error}", backend.executable);
-            turn.persist_into(&manager.store, &thread_id, &text, "", None);
+            turn.persist_into(&manager.store, &thread_id, &text, "", None, true, elapsed_ms());
             turn.emit_error(&format!("failed to start agent: {error}"));
             turn.finish();
             return;
@@ -2566,7 +2621,7 @@ async fn run_oneshot_turn(
     }
     if let Some(error_text) = error_text {
         if assistant_parts.is_empty() {
-            turn.persist_into(&manager.store, &thread_id, &error_text, "", None);
+            turn.persist_into(&manager.store, &thread_id, &error_text, "", None, true, elapsed_ms());
         }
     } else if !assistant_parts.is_empty() {
         let thinking = turn.thought_text.lock().unwrap().join("");
@@ -2582,6 +2637,8 @@ async fn run_oneshot_turn(
                 .join("\n\n"),
             &thinking,
             Some(&blocks_snapshot),
+            true,
+            elapsed_ms(),
         );
     }
     turn.emit_done(Some(json!({
@@ -2874,6 +2931,8 @@ t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1].role, "assistant");
         assert!(messages[1].text.contains("E2E 测试消息"));
+        // 回合收束落耗时（毫秒级墙钟，正数）
+        assert!(messages[1].duration_ms.unwrap_or(0) > 0, "助手消息应带 duration_ms");
 
         let blocks = &messages[1].blocks;
         assert!(blocks.len() >= 3);

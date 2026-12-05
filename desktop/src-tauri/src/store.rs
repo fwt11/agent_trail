@@ -194,6 +194,8 @@ impl Store {
         }
         // 线程软隐藏（0.2.3）：0.2.1 的线程删除是物理删，隐藏可恢复
         let _ = connection.execute("ALTER TABLE chat_threads ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0", []);
+        // 助手回合耗时（毫秒）：回合收束时写入；NULL=旧消息
+        let _ = connection.execute("ALTER TABLE chat_messages ADD COLUMN duration_ms INTEGER", []);
         self.fts_available = create_fts(&mut connection);
         Ok(())
     }
@@ -996,7 +998,7 @@ impl Store {
     ) -> Result<Vec<crate::models::ChatMessage>, rusqlite::Error> {
         let connection = self.connection.lock().unwrap();
         let mut statement = connection.prepare(
-            "SELECT id, thread_id, role, text, created_at, attachments_json, thinking, blocks_json \
+            "SELECT id, thread_id, role, text, created_at, attachments_json, thinking, blocks_json, duration_ms \
              FROM chat_messages WHERE thread_id=? ORDER BY id LIMIT ?",
         )?;
         let rows = statement.query_map(
@@ -1018,10 +1020,40 @@ impl Store {
                     blocks: blocks_json
                         .and_then(|raw| serde_json::from_str(&raw).ok())
                         .unwrap_or_default(),
+                    duration_ms: row.get(8)?,
                 })
             },
         )?;
         rows.collect()
+    }
+
+    /// 回合收束：覆盖内容并把 created_at 修正为结束时刻 + 落耗时
+    /// （checkpoint 首写的 created_at 是中途时间，直接显示会误导）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn finalize_chat_message(
+        &self,
+        message_id: i64,
+        text: &str,
+        thinking: &str,
+        blocks: Option<&Value>,
+        ended_at: &str,
+        duration_ms: i64,
+    ) -> Result<(), rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            "UPDATE chat_messages SET text=?, thinking=?, blocks_json=?, created_at=?, duration_ms=? WHERE id=?",
+            params_from_iter([
+                SqlValue::from(text.to_string()),
+                SqlValue::from(if thinking.is_empty() { None } else { Some(thinking.to_string()) }),
+                SqlValue::from(blocks
+                    .filter(|value| !value.is_null())
+                    .map(|value| serde_json::to_string(value).unwrap_or_default())),
+                SqlValue::from(ended_at.to_string()),
+                SqlValue::from(duration_ms),
+                SqlValue::from(message_id),
+            ]),
+        )?;
+        Ok(())
     }
 
     /// store.set_thread_session_ref
@@ -1636,6 +1668,49 @@ mod tests {
         assert_eq!(store.delete_thread("th1").unwrap(), 0, "重复删除返回 0");
         assert!(store.thread_messages("th1", 100).unwrap().is_empty());
         assert!(store.get_thread("th1").unwrap().is_none(), "线程行应已删除");
+    }
+
+    #[test]
+    fn finalize_chat_message_overrides_created_at_and_duration() {
+        let (_dir, store) = temp_store("index.sqlite");
+        let thread = crate::models::ChatThread {
+            id: "th3".to_string(),
+            source: "kimi-code".to_string(),
+            title: "耗时测试".to_string(),
+            workdir: "/tmp".to_string(),
+            created_at: "2026-01-01T00:00:00+00:00".to_string(),
+            updated_at: "2026-01-01T00:00:00+00:00".to_string(),
+            session_ref: None,
+            mode: None,
+            model: None,
+            thinking: None,
+            acp_session_id: None,
+            config: Default::default(),
+            parent_ref: None,
+            overlay_ref: String::new(),
+        };
+        store.create_thread(&thread).unwrap();
+        // 模拟 checkpoint 首写（created_at 为中途时间，无耗时）
+        let id = store
+            .append_chat_message("th3", "assistant", "半截内容", "2026-01-01T00:01:00+00:00", None, "", None)
+            .unwrap();
+        // 收束：内容定稿 + created_at 覆盖为结束时刻 + 落耗时
+        store
+            .finalize_chat_message(
+                id,
+                "完整回复",
+                "思考",
+                Some(&serde_json::json!([{ "type": "text", "text": "完整回复" }])),
+                "2026-01-01T00:05:00+00:00",
+                240_000,
+            )
+            .unwrap();
+        let messages = store.thread_messages("th3", 100).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].created_at, "2026-01-01T00:05:00+00:00");
+        assert_eq!(messages[0].duration_ms, Some(240_000));
+        assert_eq!(messages[0].text, "完整回复");
+        assert_eq!(messages[0].blocks.len(), 1);
     }
 
     #[test]
