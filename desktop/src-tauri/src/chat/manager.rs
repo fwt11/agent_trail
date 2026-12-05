@@ -630,10 +630,14 @@ impl ChatManager {
         Ok(thread)
     }
 
-    pub fn list_threads(&self) -> Result<Vec<ChatThread>, ChatError> {
-        self.store
-            .list_threads(100)
-            .map_err(|error| ChatError(error.to_string()))
+    /// None=可见线程；Some(true)=只看隐藏（侧栏恢复面板用）
+    pub fn list_threads(&self, hidden: Option<bool>) -> Result<Vec<ChatThread>, ChatError> {
+        let result = if hidden == Some(true) {
+            self.store.list_hidden_threads(100)
+        } else {
+            self.store.list_threads(100)
+        };
+        result.map_err(|error| ChatError(error.to_string()))
     }
 
     pub fn get_thread(&self, thread_id: &str) -> Result<ChatThread, ChatError> {

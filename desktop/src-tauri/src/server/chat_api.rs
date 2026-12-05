@@ -99,12 +99,21 @@ pub async fn chat_capabilities_real(State(state): State<SharedState>) -> Respons
     json_response(serde_json::json!({ "agents": agents }))
 }
 
-pub async fn chat_threads(State(state): State<SharedState>) -> Response {
+pub async fn chat_threads(
+    State(state): State<SharedState>,
+    RawQuery(raw): RawQuery,
+) -> Response {
+    // ?hidden=true 只看隐藏线程（侧栏「已隐藏对话」恢复面板）
+    let hidden_only = super::api::parse_query(raw.as_deref())
+        .get("hidden")
+        .and_then(|values| values.last())
+        .map(|value| value == "true" || value == "1")
+        .unwrap_or(false);
     let threads = state
         .runtime
         .chat
         .as_ref()
-        .map(|chat| chat.list_threads())
+        .map(|chat| chat.list_threads(hidden_only.then_some(true)))
         .transpose()
         .unwrap_or_default()
         .unwrap_or_default();
@@ -113,6 +122,32 @@ pub async fn chat_threads(State(state): State<SharedState>) -> Response {
         .map(|thread| serde_json::to_value(thread).unwrap_or(Value::Null))
         .collect();
     json_response(serde_json::json!({ "threads": threads }))
+}
+
+/// POST /api/chat/threads/hide {thread_id, hidden?=true}（软隐藏，可恢复）
+pub async fn chat_threads_hide(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(chat) = state.runtime.chat.as_ref() else {
+        return chat_unavailable();
+    };
+    let Ok(payload) = payload_object(&body) else {
+        return invalid_request();
+    };
+    let Ok(thread_id) = str_field(payload, "thread_id", 128) else {
+        return invalid_request();
+    };
+    let hidden = payload.get("hidden").and_then(Value::as_bool).unwrap_or(true);
+    match chat.store.set_thread_hidden(thread_id, hidden) {
+        Ok(0) => chat_error("thread not found"),
+        Ok(_) => {
+            let mut response = Json(serde_json::json!({ "status": "ok" })).into_response();
+            super::embed::apply_security_headers(response.headers_mut());
+            response
+        }
+        Err(error) => chat_error(&error.to_string()),
+    }
 }
 
 /// GET /api/chat/thread?id=：线程 + 消息（附件补 rel）+ underlay

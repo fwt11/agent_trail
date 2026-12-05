@@ -192,6 +192,8 @@ impl Store {
         for column in ["attachments_json", "thinking", "blocks_json"] {
             let _ = connection.execute(&format!("ALTER TABLE chat_messages ADD COLUMN {column} TEXT"), []);
         }
+        // 线程软隐藏（0.2.3）：0.2.1 的线程删除是物理删，隐藏可恢复
+        let _ = connection.execute("ALTER TABLE chat_threads ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0", []);
         self.fts_available = create_fts(&mut connection);
         Ok(())
     }
@@ -746,6 +748,33 @@ impl Store {
     }
 
     /// 删除线程及其全部消息/审批（应用自有数据，物理删除）；返回删除行数（0=不存在）。
+    /// 线程软隐藏/恢复；返回受影响行数（0 = 线程不存在）。
+    pub fn set_thread_hidden(&self, thread_id: &str, hidden: bool) -> Result<usize, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute(
+            "UPDATE chat_threads SET hidden=? WHERE id=?",
+            params_from_iter([
+                SqlValue::from(if hidden { 1_i64 } else { 0_i64 }),
+                SqlValue::from(thread_id.to_string()),
+            ]),
+        )
+    }
+
+    /// 只列隐藏线程（侧栏「已隐藏对话」恢复面板用）。
+    pub fn list_hidden_threads(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<crate::models::ChatThread>, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        let mut statement = connection.prepare(&format!(
+            "SELECT {} FROM chat_threads WHERE COALESCE(hidden, 0) = 1 \
+             ORDER BY updated_at DESC LIMIT ?",
+            Self::THREAD_COLUMNS
+        ))?;
+        let rows = statement.query_map([limit], Self::thread_from_row)?;
+        rows.collect()
+    }
+
     pub fn delete_thread(&self, thread_id: &str) -> Result<usize, rusqlite::Error> {
         let mut connection = self.connection.lock().unwrap();
         let transaction = connection.transaction()?;
@@ -864,7 +893,8 @@ impl Store {
     ) -> Result<Vec<crate::models::ChatThread>, rusqlite::Error> {
         let connection = self.connection.lock().unwrap();
         let mut statement = connection.prepare(&format!(
-            "SELECT {} FROM chat_threads ORDER BY updated_at DESC LIMIT ?",
+            "SELECT {} FROM chat_threads WHERE COALESCE(hidden, 0) = 0 \
+             ORDER BY updated_at DESC LIMIT ?",
             Self::THREAD_COLUMNS
         ))?;
         let rows = statement.query_map([limit], Self::thread_from_row)?;
@@ -1606,6 +1636,40 @@ mod tests {
         assert_eq!(store.delete_thread("th1").unwrap(), 0, "重复删除返回 0");
         assert!(store.thread_messages("th1", 100).unwrap().is_empty());
         assert!(store.get_thread("th1").unwrap().is_none(), "线程行应已删除");
+    }
+
+    #[test]
+    fn thread_soft_hide_roundtrip() {
+        let (_dir, store) = temp_store("index.sqlite");
+        let thread = crate::models::ChatThread {
+            id: "th2".to_string(),
+            source: "minimax-code".to_string(),
+            title: "待隐藏线程".to_string(),
+            workdir: "/tmp".to_string(),
+            created_at: "2026-01-01T00:00:00+00:00".to_string(),
+            updated_at: "2026-01-01T00:00:00+00:00".to_string(),
+            session_ref: None,
+            mode: None,
+            model: None,
+            thinking: None,
+            acp_session_id: None,
+            config: Default::default(),
+            parent_ref: None,
+            overlay_ref: String::new(),
+        };
+        store.create_thread(&thread).unwrap();
+        assert_eq!(store.list_threads(100).unwrap().len(), 1);
+        assert!(store.list_hidden_threads(100).unwrap().is_empty());
+
+        assert_eq!(store.set_thread_hidden("th2", true).unwrap(), 1);
+        assert!(store.list_threads(100).unwrap().is_empty(), "隐藏后默认列表不含");
+        let hidden = store.list_hidden_threads(100).unwrap();
+        assert_eq!(hidden.len(), 1);
+
+        assert_eq!(store.set_thread_hidden("th2", false).unwrap(), 1);
+        assert_eq!(store.list_threads(100).unwrap().len(), 1);
+        assert!(store.list_hidden_threads(100).unwrap().is_empty());
+        assert_eq!(store.set_thread_hidden("th_missing", true).unwrap(), 0);
     }
 
     #[test]

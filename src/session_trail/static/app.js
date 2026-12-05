@@ -550,6 +550,7 @@ async function loadStatus() {
   };
   loadGroups();
   loadHiddenSessions().catch(() => {});
+  loadHiddenThreads().catch(() => {});
   const versionBadge = document.getElementById("brand-version");
   if (versionBadge && status.version) {
     versionBadge.textContent = `v${status.version}`;
@@ -646,6 +647,69 @@ function attachSessionActions(container, session) {
   item(t("session.group_move"), () => openSessionGroupDialog(session));
   item(t("session.hide"), () => hideSession(session));
   container.append(more, menu);
+}
+
+async function hideThread(thread) {
+  try {
+    await api("/api/chat/threads/hide", {
+      method: "POST",
+      body: JSON.stringify({ thread_id: thread.id, hidden: true }),
+    });
+    showToast(t("toast.thread_hidden"));
+    if (chatState.activeThreadId === thread.id) setChatMode("start");
+    loadChatThreads();
+    loadHiddenThreads();
+  } catch (error) {
+    showToast(t("toast.thread_hide_failed"));
+  }
+}
+
+// 侧栏「已隐藏对话」：列出隐藏线程并支持一键恢复（thread_actions 能力）
+async function loadHiddenThreads() {
+  const panel = document.getElementById("thread-hidden-panel");
+  if (!panel || !state.workbench.thread_actions) return;
+  let result = { threads: [] };
+  try {
+    result = await api("/api/chat/threads?hidden=true");
+  } catch (error) {
+    return;
+  }
+  const threads = result.threads || [];
+  document.getElementById("thread-hidden-count").textContent =
+    threads.length ? String(threads.length) : "";
+  const empty = document.getElementById("thread-hidden-empty");
+  const list = document.getElementById("thread-hidden-list");
+  list.replaceChildren();
+  empty.hidden = threads.length !== 0;
+  for (const thread of threads) {
+    const row = element("div", "hidden-row");
+    const main = element("button", "hidden-main");
+    main.type = "button";
+    main.title = thread.workdir || "";
+    main.append(
+      element("span", "hidden-title", thread.title || t("chat.title")),
+      element("span", "hidden-meta", `${sourceLabel(thread.source)} · ${formatTime(thread.updated_at)}`),
+    );
+    main.addEventListener("click", () => selectThread(thread.id).catch(() => {}));
+    const restore = element("button", "text-button hidden-restore", t("chat.thread_restore"));
+    restore.type = "button";
+    restore.addEventListener("click", async () => {
+      restore.disabled = true;
+      try {
+        await api("/api/chat/threads/hide", {
+          method: "POST",
+          body: JSON.stringify({ thread_id: thread.id, hidden: false }),
+        });
+        showToast(t("toast.thread_restored"));
+        await Promise.all([loadChatThreads(), loadHiddenThreads()]);
+      } catch (error) {
+        restore.disabled = false;
+        showToast(t("toast.thread_restore_failed"));
+      }
+    });
+    row.append(main, restore);
+    list.append(row);
+  }
 }
 
 async function hideSession(session) {
@@ -1528,6 +1592,13 @@ function attachThreadActions(item, thread, titleEl) {
     menu.hidden = true;
     renameThreadInline(item, thread, titleEl);
   });
+  const hideButton = element("button", "session-action-item", t("chat.thread_hide"));
+  hideButton.type = "button";
+  hideButton.addEventListener("click", (event) => {
+    event.stopPropagation();
+    menu.hidden = true;
+    hideThread(thread);
+  });
   const deleteButton = element("button", "session-action-item", t("chat.thread_delete"));
   deleteButton.type = "button";
   deleteButton.addEventListener("click", async (event) => {
@@ -1546,7 +1617,7 @@ function attachThreadActions(item, thread, titleEl) {
       showToast(t("toast.thread_delete_failed"));
     }
   });
-  menu.append(renameButton, deleteButton);
+  menu.append(renameButton, hideButton, deleteButton);
   item.append(more, menu);
 }
 
@@ -3226,6 +3297,12 @@ function bindControls() {
   if (hiddenPanel) {
     hiddenPanel.addEventListener("toggle", () => {
       if (hiddenPanel.open) loadHiddenSessions().catch(() => {});
+    });
+  }
+  const threadHiddenPanel = document.getElementById("thread-hidden-panel");
+  if (threadHiddenPanel) {
+    threadHiddenPanel.addEventListener("toggle", () => {
+      if (threadHiddenPanel.open) loadHiddenThreads().catch(() => {});
     });
   }
   document.getElementById("segment-toggle").addEventListener("change", (event) => {
