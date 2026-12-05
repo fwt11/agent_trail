@@ -112,11 +112,13 @@ const state = {
   source: "",
   workdir: "",
   query: "",
+  group: "",
   collapse: false,
   sessions: [],
   statuses: [],
+  groups: [],
   activeSession: null,
-  workbench: { content_enabled: true, chat_enabled: true },
+  workbench: { content_enabled: true, chat_enabled: true, session_actions: false },
 };
 let apiKey = "";
 let requestSequence = 0;
@@ -283,6 +285,7 @@ async function loadTimeline({ quiet = false } = {}) {
   if (state.source) params.set("source", state.source);
   if (state.workdir) params.set("workdir", state.workdir);
   if (state.query) params.set("query", state.query);
+  if (state.group) params.set("group", state.group);
   try {
     const result = await api(`/api/sessions?${params}`);
     if (sequence !== requestSequence) return;
@@ -464,13 +467,38 @@ async function loadFilterOptions() {
   projectSelect.value = currentProject;
 }
 
+// 分组过滤下拉 + state.groups（Python 版后端无此端点：失败时静默，页面保持原样）
+async function loadGroups() {
+  if (!document.getElementById("group-filter")) return;
+  let result;
+  try {
+    result = await api("/api/sessions/groups");
+  } catch (error) {
+    return;
+  }
+  state.groups = result.groups || [];
+  const select = document.getElementById("group-filter");
+  select.replaceChildren(
+    new Option(t("filter.all_groups"), ""),
+    new Option(t("filter.ungrouped"), "none"),
+  );
+  for (const group of state.groups) {
+    select.add(new Option(`${group.name} (${group.count})`, group.id));
+  }
+  select.value = state.group;
+  if (select.value !== state.group) state.group = "";
+}
+
 async function loadStatus() {
   const status = await api("/api/status");
   state.statuses = status.sources;
   state.workbench = {
     content_enabled: Boolean(status.content_enabled),
     chat_enabled: Boolean(status.chat_enabled),
+    session_actions: Boolean(status.session_actions),
+    thread_actions: Boolean(status.thread_actions),
   };
+  loadGroups();
   const versionBadge = document.getElementById("brand-version");
   if (versionBadge && status.version) {
     versionBadge.textContent = `v${status.version}`;
@@ -503,9 +531,14 @@ function makeSourceBadge(source) {
   return badge;
 }
 
+function sessionGroupOf(session) {
+  return state.groups.find((group) => group.id === session.group_id) || null;
+}
+
 function makeSessionButton(session, child = false) {
   const button = element("button", "session-main");
   button.type = "button";
+  button.dataset.sessionId = session.session_id;
   button.setAttribute("aria-label", t("card.aria_view", { source: sourceLabel(session.source), workdir: session.workdir }));
   const meta = element("span", "session-meta");
   if (child) {
@@ -513,6 +546,8 @@ function makeSessionButton(session, child = false) {
   } else {
     meta.append(makeSourceBadge(session.source));
   }
+  const group = sessionGroupOf(session);
+  if (group) meta.append(element("span", "group-badge", group.name));
   if (session.source_missing) meta.append(element("span", "missing-badge", t("badge.missing")));
   button.append(
     meta,
@@ -527,16 +562,263 @@ function makeSessionButton(session, child = false) {
   return button;
 }
 
+// 卡片动作菜单（⋯）：重命名 / 移动到分组 / 隐藏。仅 session_actions 能力开启时渲染
+// （Rust 后端专属能力；Python 版无此端点，前端自动退化为无动作按钮）
+function attachSessionActions(container, session) {
+  if (!state.workbench.session_actions) return;
+  const more = element("button", "session-more");
+  more.type = "button";
+  more.textContent = "⋯";
+  more.title = t("session.actions");
+  more.setAttribute("aria-label", t("session.actions"));
+  more.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const menu = container.querySelector(".session-action-menu");
+    if (!menu) return;
+    const wasHidden = menu.hidden;
+    for (const other of document.querySelectorAll(".session-action-menu")) other.hidden = true;
+    menu.hidden = !wasHidden;
+  });
+  const menu = element("div", "session-action-menu");
+  menu.hidden = true;
+  const item = (label, handler) => {
+    const button = element("button", "session-action-item", label);
+    button.type = "button";
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      menu.hidden = true;
+      handler();
+    });
+    menu.append(button);
+  };
+  item(t("session.rename"), () => openSessionRename(session));
+  item(t("session.group_move"), () => openSessionGroupDialog(session));
+  item(t("session.hide"), () => hideSession(session));
+  container.append(more, menu);
+}
+
+async function hideSession(session) {
+  if (!window.confirm(t("session.hide_confirm", { title: sessionTitle(session) }))) return;
+  try {
+    await api("/api/sessions/hide", {
+      method: "POST",
+      body: JSON.stringify({ source: session.source, session_id: session.session_id, hidden: true }),
+    });
+    showToast(t("toast.session_hidden"));
+    state.sessions = state.sessions.filter(
+      (item) => !(item.source === session.source && item.session_id === session.session_id),
+    );
+    renderTimeline();
+    loadFilterOptions().catch(() => {});
+    loadGroups();
+  } catch (error) {
+    showToast(t("toast.session_hide_failed"));
+  }
+}
+
+// ---- 会话重命名 / 分组（session_actions 能力）----
+
+function updateSessionInState(updated) {
+  const index = state.sessions.findIndex(
+    (item) => item.source === updated.source && item.session_id === updated.session_id,
+  );
+  if (index >= 0) state.sessions[index] = updated;
+  if (
+    state.activeSession &&
+    state.activeSession.source === updated.source &&
+    state.activeSession.session_id === updated.session_id
+  ) {
+    state.activeSession = updated;
+  }
+}
+
+function openSessionRename(session) {
+  state.activeSession = session;
+  const input = document.getElementById("session-rename-input");
+  input.value = sessionTitle(session);
+  document.getElementById("session-rename-dialog").showModal();
+  input.focus();
+  input.select();
+}
+
+async function applySessionRename() {
+  const session = state.activeSession;
+  const input = document.getElementById("session-rename-input");
+  const title = input.value.trim();
+  if (!session || !title) return;
+  try {
+    const result = await api("/api/sessions/rename", {
+      method: "POST",
+      body: JSON.stringify({ source: session.source, session_id: session.session_id, title }),
+    });
+    if (result.session) updateSessionInState(result.session);
+    // 详情对话框开着时同步标题；没开则只刷时间线
+    if (document.getElementById("session-dialog").open) {
+      document.getElementById("detail-title").textContent = sessionTitle(state.activeSession);
+    }
+    document.getElementById("session-rename-dialog").close();
+    renderTimeline();
+    showToast(t("toast.session_renamed"));
+  } catch (error) {
+    showToast(error.payload?.message ? tb(error.payload.message) : t("toast.session_rename_failed"));
+  }
+}
+
+function openSessionGroupDialog(session) {
+  state.activeSession = session;
+  renderSessionGroupList();
+  document.getElementById("session-group-new-name").value = "";
+  document.getElementById("session-group-dialog").showModal();
+}
+
+function renderSessionGroupList() {
+  const session = state.activeSession;
+  const list = document.getElementById("session-group-list");
+  list.replaceChildren();
+  const rowFor = (value, label, checked) => {
+    const row = element("label", "session-group-row");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "session-group-choice";
+    radio.value = value;
+    radio.checked = checked;
+    const name = element("span", "session-group-name", label);
+    row.append(radio, name);
+    return { row, name };
+  };
+  const current = session?.group_id || "";
+  list.append(rowFor("", t("session.group_none"), current === "").row);
+  for (const group of state.groups) {
+    const entry = rowFor(group.id, `${group.name} (${group.count})`, current === group.id);
+    const renameButton = element("button", "text-button session-group-manage", t("session.group_rename"));
+    renameButton.type = "button";
+    renameButton.addEventListener("click", (event) => {
+      event.preventDefault();
+      renameGroupInline(entry.name, group);
+    });
+    const deleteButton = element("button", "text-button session-group-manage is-danger", t("session.group_delete"));
+    deleteButton.type = "button";
+    deleteButton.addEventListener("click", async (event) => {
+      event.preventDefault();
+      if (!window.confirm(t("session.group_delete_confirm", { name: group.name }))) return;
+      try {
+        await api("/api/sessions/groups/delete", {
+          method: "POST",
+          body: JSON.stringify({ group_id: group.id }),
+        });
+        if (state.group === group.id) state.group = "";
+        await loadGroups();
+        renderSessionGroupList();
+        renderTimeline();
+        loadFilterOptions().catch(() => {});
+        showToast(t("toast.group_deleted"));
+      } catch (error) {
+        showToast(t("toast.group_delete_failed"));
+      }
+    });
+    entry.row.append(renameButton, deleteButton);
+    list.append(entry.row);
+  }
+}
+
+function renameGroupInline(nameSpan, group) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.maxLength = 60;
+  input.value = group.name;
+  input.className = "session-group-rename-input";
+  nameSpan.replaceChildren(input);
+  input.focus();
+  input.select();
+  const commit = async () => {
+    const name = input.value.trim();
+    if (!name || name === group.name) {
+      renderSessionGroupList();
+      return;
+    }
+    try {
+      await api("/api/sessions/groups/rename", {
+        method: "POST",
+        body: JSON.stringify({ group_id: group.id, name }),
+      });
+      await loadGroups();
+      renderSessionGroupList();
+      renderTimeline();
+      showToast(t("toast.group_renamed"));
+    } catch (error) {
+      showToast(error.payload?.message ? tb(error.payload.message) : t("toast.group_rename_failed"));
+      renderSessionGroupList();
+    }
+  };
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commit();
+    } else if (event.key === "Escape") {
+      renderSessionGroupList();
+    }
+  });
+  input.addEventListener("blur", commit);
+}
+
+async function createGroupAndAssign() {
+  const session = state.activeSession;
+  const input = document.getElementById("session-group-new-name");
+  const name = input.value.trim();
+  if (!session || !name) return;
+  try {
+    const created = await api("/api/sessions/groups/create", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    input.value = "";
+    await loadGroups();
+    renderSessionGroupList();
+    const radio = document.querySelector(
+      `#session-group-list input[value="${CSS.escape(created.group.id)}"]`,
+    );
+    if (radio) radio.checked = true;
+    showToast(t("toast.group_created"));
+  } catch (error) {
+    showToast(error.payload?.message ? tb(error.payload.message) : t("toast.group_create_failed"));
+  }
+}
+
+async function applySessionGroup() {
+  const session = state.activeSession;
+  if (!session) return;
+  const radio = document.querySelector(
+    '#session-group-list input[name="session-group-choice"]:checked',
+  );
+  if (!radio) return;
+  const groupId = radio.value || null;
+  try {
+    const result = await api("/api/sessions/assign-group", {
+      method: "POST",
+      body: JSON.stringify({ source: session.source, session_id: session.session_id, group_id: groupId }),
+    });
+    if (result.session) updateSessionInState(result.session);
+    document.getElementById("session-group-dialog").close();
+    renderTimeline();
+    loadGroups();
+    showToast(t("toast.session_grouped"));
+  } catch (error) {
+    showToast(error.payload?.message ? tb(error.payload.message) : t("toast.session_group_failed"));
+  }
+}
+
 function makeSegment(group) {
   const latest = group.sessions[0];
   const entry = element("article", "session-entry");
   entry.dataset.source = group.source;
+  entry.dataset.sessionId = latest.session_id;
   const time = element("time", "time-rail", formatTime(latest.updated_at));
   time.dateTime = latest.updated_at;
   const card = element("div", "session-card");
   entry.append(time, card);
   if (group.sessions.length === 1) {
     card.append(makeSessionButton(latest));
+    attachSessionActions(card, latest);
     return entry;
   }
   const toggle = element("button", "session-main segment-toggle");
@@ -558,7 +840,10 @@ function makeSegment(group) {
   const children = element("div", "segment-children");
   children.hidden = true;
   for (const session of group.sessions) {
-    children.append(makeSessionButton(session, true));
+    const wrap = element("div", "session-child-wrap");
+    wrap.append(makeSessionButton(session, true));
+    attachSessionActions(wrap, session);
+    children.append(wrap);
   }
   toggle.addEventListener("click", () => {
     children.hidden = !children.hidden;
@@ -599,6 +884,8 @@ function showDetails(session, options = {}) {
   state.activeSession = session;
   session.__autoLoadMessages = Boolean(options.autoLoadMessages) || Boolean(session.__autoLoadMessages);
   const dialog = document.getElementById("session-dialog");
+  const detailRename = document.getElementById("detail-rename");
+  if (detailRename) detailRename.hidden = !state.workbench.session_actions;
   document.getElementById("detail-source").replaceChildren(makeSourceBadge(session.source));
   document.getElementById("detail-title").textContent = sessionTitle(session);
   document.getElementById("detail-workdir").textContent = session.workdir;
@@ -1020,6 +1307,7 @@ const chatState = {
   handoffSource: null,
   activeThreadId: null,
   activeThread: null,
+  threadQuery: "",
   // 每个线程自己的进行中回合：threadId → { taskId, abort, text, thinking }
   // 后端每线程独立 ACP 会话，多线程并发跑是常态；UI 按线程路由渲染。
   streams: {},
@@ -1117,12 +1405,26 @@ async function loadChatThreads() {
     /* 保留现有列表 */
   }
   chatState.threads = result.threads || [];
+  renderThreadList();
+}
+
+// 线程列表渲染（搜索框为纯前端过滤：标题/目录即输即滤，两版后端都可用）
+function renderThreadList() {
+  const query = chatState.threadQuery.trim().toLowerCase();
+  const visible = query
+    ? chatState.threads.filter(
+        (thread) =>
+          (thread.title || "").toLowerCase().includes(query) ||
+          (thread.workdir || "").toLowerCase().includes(query),
+      )
+    : chatState.threads;
   const list = document.getElementById("thread-list");
   list.replaceChildren();
-  document.getElementById("threads-empty").hidden = chatState.threads.length !== 0;
-  for (const thread of chatState.threads) {
-    const item = element("button", "thread-item");
-    item.type = "button";
+  document.getElementById("threads-empty").hidden = visible.length !== 0;
+  for (const thread of visible) {
+    const item = element("div", "thread-item");
+    item.tabIndex = 0;
+    item.setAttribute("role", "button");
     item.dataset.threadId = thread.id;
     if (thread.id === chatState.activeThreadId) item.classList.add("is-active");
     const body = element("span", "thread-body");
@@ -1138,8 +1440,109 @@ async function loadChatThreads() {
     );
     item.append(makeToolMark(thread.source), body);
     item.addEventListener("click", () => selectThread(thread.id).catch(() => {}));
+    item.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        selectThread(thread.id).catch(() => {});
+      }
+    });
+    attachThreadActions(item, thread, titleEl);
     list.append(item);
   }
+}
+
+// 线程条目动作（⋯）：重命名（行内）/ 删除。仅 thread_actions 能力开启时渲染
+function attachThreadActions(item, thread, titleEl) {
+  if (!state.workbench.thread_actions) return;
+  const more = element("button", "thread-more");
+  more.type = "button";
+  more.textContent = "⋯";
+  more.title = t("chat.thread_actions");
+  more.setAttribute("aria-label", t("chat.thread_actions"));
+  more.addEventListener("click", (event) => {
+    event.stopPropagation();
+    const menu = item.querySelector(".thread-action-menu");
+    if (!menu) return;
+    const wasHidden = menu.hidden;
+    for (const other of document.querySelectorAll(".thread-action-menu")) other.hidden = true;
+    menu.hidden = !wasHidden;
+  });
+  const menu = element("div", "thread-action-menu");
+  menu.hidden = true;
+  const renameButton = element("button", "session-action-item", t("chat.thread_rename"));
+  renameButton.type = "button";
+  renameButton.addEventListener("click", (event) => {
+    event.stopPropagation();
+    menu.hidden = true;
+    renameThreadInline(item, thread, titleEl);
+  });
+  const deleteButton = element("button", "session-action-item", t("chat.thread_delete"));
+  deleteButton.type = "button";
+  deleteButton.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    menu.hidden = true;
+    if (!window.confirm(t("chat.thread_delete_confirm", { title: thread.title || t("chat.title") }))) return;
+    try {
+      await api("/api/chat/threads/delete", {
+        method: "POST",
+        body: JSON.stringify({ thread_id: thread.id }),
+      });
+      showToast(t("toast.thread_deleted"));
+      if (chatState.activeThreadId === thread.id) setChatMode("start");
+      loadChatThreads();
+    } catch (error) {
+      showToast(t("toast.thread_delete_failed"));
+    }
+  });
+  menu.append(renameButton, deleteButton);
+  item.append(more, menu);
+}
+
+function renameThreadInline(item, thread, titleEl) {
+  const input = document.createElement("input");
+  input.type = "text";
+  input.maxLength = 60;
+  input.value = thread.title || "";
+  input.className = "thread-rename-input";
+  titleEl.replaceChildren(input);
+  input.focus();
+  input.select();
+  const commit = async () => {
+    const title = input.value.trim();
+    if (!title || title === thread.title) {
+      renderThreadList();
+      return;
+    }
+    try {
+      await api("/api/chat/threads/rename", {
+        method: "POST",
+        body: JSON.stringify({ thread_id: thread.id, title }),
+      });
+      thread.title = title;
+      if (chatState.activeThreadId === thread.id) {
+        const headerTitle = document.getElementById("chat-title");
+        headerTitle.textContent = title;
+        headerTitle.title = title;
+        if (chatState.activeThread) chatState.activeThread.title = title;
+      }
+      renderThreadList();
+      showToast(t("toast.thread_renamed"));
+    } catch (error) {
+      showToast(t("toast.thread_rename_failed"));
+      renderThreadList();
+    }
+  };
+  input.addEventListener("click", (event) => event.stopPropagation());
+  input.addEventListener("keydown", (event) => {
+    event.stopPropagation();
+    if (event.key === "Enter") {
+      event.preventDefault();
+      commit();
+    } else if (event.key === "Escape") {
+      renderThreadList();
+    }
+  });
+  input.addEventListener("blur", commit);
 }
 
 async function selectThread(threadId) {
@@ -2710,6 +3113,16 @@ function bindControls() {
       const host = menu.closest(".config-chip-custom, #chat-agent-switch");
       if (!host || !host.contains(event.target)) menu.hidden = true;
     }
+    for (const menu of document.querySelectorAll(".session-action-menu")) {
+      if (menu.hidden) continue;
+      const host = menu.closest(".session-card, .session-child-wrap");
+      if (!host || !host.contains(event.target)) menu.hidden = true;
+    }
+    for (const menu of document.querySelectorAll(".thread-action-menu")) {
+      if (menu.hidden) continue;
+      const host = menu.closest(".thread-item");
+      if (!host || !host.contains(event.target)) menu.hidden = true;
+    }
   });
   const fileDialog = document.getElementById("file-dialog");
   if (fileDialog) {
@@ -2739,6 +3152,10 @@ function bindControls() {
     state.workdir = event.target.value;
     loadTimeline();
   });
+  document.getElementById("group-filter").addEventListener("change", (event) => {
+    state.group = event.target.value;
+    loadTimeline();
+  });
   document.getElementById("text-filter").addEventListener("input", (event) => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
@@ -2746,6 +3163,13 @@ function bindControls() {
       loadTimeline();
     }, 250);
   });
+  const threadSearch = document.getElementById("thread-search");
+  if (threadSearch) {
+    threadSearch.addEventListener("input", (event) => {
+      chatState.threadQuery = event.target.value;
+      renderThreadList();
+    });
+  }
   document.getElementById("segment-toggle").addEventListener("change", (event) => {
     state.collapse = event.target.checked;
     renderTimeline();
@@ -2755,8 +3179,10 @@ function bindControls() {
     state.source = "";
     state.workdir = "";
     state.query = "";
+    state.group = "";
     document.getElementById("source-filter").value = "";
     document.getElementById("project-filter").value = "";
+    document.getElementById("group-filter").value = "";
     document.getElementById("text-filter").value = "";
     document.querySelectorAll("[data-period]").forEach((button) => {
       button.setAttribute("aria-pressed", String(button.dataset.period === "all"));
@@ -2781,6 +3207,41 @@ function bindControls() {
   document.getElementById("close-dialog").addEventListener("click", () => {
     document.getElementById("session-dialog").close();
   });
+  const detailRename = document.getElementById("detail-rename");
+  if (detailRename) {
+    detailRename.addEventListener("click", () => {
+      if (state.activeSession) openSessionRename(state.activeSession);
+    });
+  }
+  const renameDialog = document.getElementById("session-rename-dialog");
+  if (renameDialog) {
+    document.getElementById("session-rename-close").addEventListener("click", () => renameDialog.close());
+    renameDialog.addEventListener("click", (event) => {
+      if (event.target === event.currentTarget) renameDialog.close();
+    });
+    document.getElementById("session-rename-save").addEventListener("click", applySessionRename);
+    document.getElementById("session-rename-input").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        applySessionRename();
+      }
+    });
+  }
+  const groupDialog = document.getElementById("session-group-dialog");
+  if (groupDialog) {
+    document.getElementById("session-group-close").addEventListener("click", () => groupDialog.close());
+    groupDialog.addEventListener("click", (event) => {
+      if (event.target === event.currentTarget) groupDialog.close();
+    });
+    document.getElementById("session-group-apply").addEventListener("click", applySessionGroup);
+    document.getElementById("session-group-new-create").addEventListener("click", createGroupAndAssign);
+    document.getElementById("session-group-new-name").addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        createGroupAndAssign();
+      }
+    });
+  }
   document.getElementById("session-dialog").addEventListener("click", (event) => {
     if (event.target === event.currentTarget) event.currentTarget.close();
   });

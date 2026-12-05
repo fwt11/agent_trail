@@ -1329,3 +1329,112 @@ body:not([data-view="timeline"]) #last-scan { display: none; }
   color: var(--forest);
   font-size: 12px;
 }
+
+/* ---- 会话动作（⋯）/ 分组徽标 / 分组对话框（session_actions 能力，Rust 后端专属） ---- */
+
+.session-card, .session-child-wrap { position: relative; }
+.session-child-wrap { border-top: 1px solid var(--paper-deep); }
+.session-child-wrap:first-child { border-top: none; }
+
+.session-more {
+  position: absolute; top: 8px; right: 8px; z-index: 5;
+  width: 24px; height: 24px; padding: 0;
+  border: 1px solid var(--line); border-radius: 7px;
+  background: var(--white); color: var(--muted);
+  font-size: 14px; line-height: 1; cursor: pointer;
+  opacity: 0; transition: opacity .15s, border-color .15s, color .15s;
+}
+.session-card:hover .session-more,
+.session-child-wrap:hover .session-more,
+.session-more:focus-visible { opacity: 1; }
+.session-more:hover { border-color: #b8beb3; color: var(--ink); }
+
+.session-action-menu {
+  position: absolute; top: 34px; right: 8px; z-index: 45;
+  min-width: 150px; padding: 6px;
+  background: var(--white); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 10px 34px rgba(23, 38, 33, .16);
+  display: grid; gap: 2px;
+}
+.session-action-item {
+  padding: 7px 10px; border: none; border-radius: 7px;
+  background: none; color: var(--ink); font-size: 12.5px; font-weight: 600;
+  text-align: left; cursor: pointer; white-space: nowrap;
+}
+.session-action-item:hover { background: var(--paper-deep); }
+.session-action-item:last-child { color: var(--rust); }
+
+.group-badge {
+  padding: 1px 7px; border-radius: 999px;
+  background: rgba(41, 76, 64, .1); color: var(--forest);
+  font-size: 10.5px; font-weight: 700;
+  max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+
+/* 重命名 / 分组对话框 */
+.session-rename-dialog, .session-group-dialog {
+  min-width: 320px; max-width: 92vw;
+  padding: 20px 22px; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--card);
+}
+.session-rename-dialog .field, .session-group-dialog .field { margin: 14px 0 4px; }
+.session-rename-dialog input[type="text"], .session-group-new input[type="text"] {
+  width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--white); color: var(--ink); font-size: 13px;
+}
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+.session-group-list { display: grid; gap: 4px; margin: 14px 0 10px; max-height: 300px; overflow: auto; }
+.session-group-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--white); cursor: pointer;
+}
+.session-group-row:hover { border-color: #b8beb3; }
+.session-group-row input[type="radio"] { accent-color: var(--forest); }
+.session-group-name { flex: 1; min-width: 0; font-size: 13px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-group-manage { font-size: 11.5px; padding: 2px 6px; }
+.session-group-manage.is-danger { color: var(--rust); }
+.session-group-rename-input {
+  flex: 1; min-width: 0; padding: 3px 6px;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--white); color: var(--ink); font-size: 12.5px;
+}
+.session-group-new { display: flex; gap: 8px; margin-top: 10px; }
+.session-group-new input { flex: 1; }
+
+/* ---- 对话侧栏：线程搜索 / 条目动作（⋯）/ 行内改名 ---- */
+
+.chat-thread-search { padding: 0 4px 10px; }
+.chat-thread-search input {
+  width: 100%; padding: 7px 10px;
+  border: 1px solid var(--line); border-radius: 8px;
+  background: var(--white); color: var(--ink); font-size: 12.5px;
+}
+.chat-thread-search input:focus { outline: none; border-color: #b8beb3; }
+
+.thread-item { position: relative; cursor: pointer; }
+.thread-item:hover .thread-more,
+.thread-more:focus-visible { opacity: 1; }
+.thread-more {
+  position: absolute; top: 6px; right: 6px; z-index: 5;
+  width: 22px; height: 22px; padding: 0;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--white); color: var(--muted);
+  font-size: 13px; line-height: 1; cursor: pointer;
+  opacity: 0; transition: opacity .15s, border-color .15s, color .15s;
+}
+.thread-more:hover { border-color: #b8beb3; color: var(--ink); }
+.thread-action-menu {
+  position: absolute; top: 28px; right: 6px; z-index: 45;
+  min-width: 130px; padding: 6px;
+  background: var(--white); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 10px 34px rgba(23, 38, 33, .16);
+  display: grid; gap: 2px;
+}
+.thread-action-menu .session-action-item:last-child { color: var(--rust); }
+.thread-rename-input {
+  width: 100%; padding: 3px 6px;
+  border: 1px solid var(--line); border-radius: 6px;
+  background: var(--white); color: var(--ink); font-size: 12.5px;
+}

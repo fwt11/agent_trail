@@ -36,4 +36,6 @@
 - 2026-12-03：v0.9.11 发布（CI 加固全部随版：回归断言、stub、可移植性、失败诊断通道；产品代码与 v0.9.10 一致）。
 - 2026-12-04：v0.9.12 发布（PyApp 单文件启动器独立分发：升级链识别 PyApp 走 `<启动器> self update`，
   publish.yml tag 触发 5 平台启动器构建挂 GitHub Release，README 安装章节）。
+- 2026-12-03：Rust + Tauri v2 桌面版 M1 在 `desktop/src-tauri/` 完成并随 `rust` 分支提交（58e4556；含 9 适配器、同构 SQLite/FTS5、notify watcher、zbus SNI 托盘、单实例/自启、parity 对照脚本、CI desktop job；35 单测 0 警告全绿，真机 743 会话与 Python 版 100% 数量/字段对齐）。
+- 2026-12-03：M2 进行中（WIP，`rust` 分支）：`chat/acp.rs`（tokio JSON-RPC over stdio 客户端，权限回写不阻塞读循环）、`chat/parsers.rs`（7 家 one-shot argv/行解析 + user_path_dirs 登录 shell 求值）、store 聊天 CRUD、ChatThread/ChatMessage 模型已就位，cargo check 0 错误；待写 `chat/manager.rs`（回合状态机/SSE 重放/审批/限流/回收）、/api/chat/* 端点、handoff/quota/拖拽桥。
 - 等待新的产品反馈。

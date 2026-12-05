@@ -22,4 +22,15 @@
 - [x] PyApp 单文件启动器独立分发：升级链识别 PYAPP 注入（启动器以 PYAPP_PASS_LOCATION 构建携带自身路径）
   走 `<启动器> self update`，PYAPP=1 无路径诚实降级不许 pip 直改 PyApp venv；publish.yml launchers job
   （linux x64/arm64、macos x64/arm64、windows x64）+ release-assets 挂 Release + README 安装章节（2026-12-04，随 v0.9.12 发布）
+- [x] Rust + Tauri v2 桌面版 M1（`desktop/src-tauri/`）：内嵌 axum 后端 + 同构 SQLite/FTS5 + 9 个适配器 + notify watcher + skills/launcher/fs_list + zbus SNI 托盘 + 单实例/自启 + parity 脚本 + CI desktop job（2026-12-03，35 单测全绿，真机 743 会话全量对照通过）
+- [x] Rust + Tauri v2 桌面版 M2：chat/ACP 客户端（多线程流式/审批/SSE 重放）、handoff/overlay、附件双通道与 Tauri 原生拖拽桥、quota 采集、版本更新检查（2026-12-05，M2-8 ACP e2e 6 测试）
+- [x] 桌面版与 Python 版最后三处功能缺口补齐（rust 分支 ea99fd9..0386262）：① `--no-memory`/SESSION_TRAIL_NO_MEMORY 开关 + `--no-content-index` 不再连坐 chat；② `scan`/`list` CLI 子命令（list 与 Python 全字段对照一致）+ 修 SessionFilter::default limit=0 潜在 bug；③ 真实更新检查（GitHub Releases 只认 `desktop-v` tag，/api/update/status 缓存态 + check 强制查 + serve 启动后台刷新）
+- [x] Rust + Tauri v2 桌面版 M3（部分）：deb 打包 package.sh + release 验证（2026-12-04，d70fc41）；AppImage（需 appimagetool）、tauri-plugin-updater 签名、Windows/macOS 验证仍待做
+- [x] 0.2.0 会话管理四功能：改名/隐藏删除/单分组/标题检索（Rust 后端专属，前端 session_actions 能力开关；1121ab5..85ea409 + 8f8676f 版本号，54 测试全绿；SessionFilter::default limit=0 潜在 bug 顺手修掉）
+- [x] 聊天回合内容丢失修复（线上回归：minimax 长回合输出一停就消失）：根因是 ACP 回合只在成功路径落库、中途退出内容仅存内存；da37d05 对齐 Python 收束必落库 + 9d075e8 回合内 5s 增量 checkpoint（原地更新单行，超 Python 版）；换 Agent 取消在飞回合防旧 agent 重发；丢失数据从 minimax 本地库人工捞回 3 回合（库已备份 .bak-recover-20261205）
+- [x] Python 版卸载（pyapp 0.9.12）→ 桌面版 deb 0.2.0 上岗（2026-12-05）
+- [x] 0.2.1 ACP 静默恢复失败修复（同线程同 agent 新回合无上下文）：session/load 报成功不代表真恢复、sessionId 入参兜底又让 session_changed 判不出——AcpClient 记 completed_turn，新客户端首回合有历史即注入 thread-history（宁冗余勿裸奔，ce0be5d）；
+- [x] 0.2.1 对话侧栏：线程搜索（纯前端过滤）+ 条目 ⋯ 重命名/删除（/api/chat/threads/rename|delete，thread_actions 开关；线程物理删除区别于时间线会话的隐藏，6fe7d5d）
+- [ ] 发布首个桌面 Release：打 `desktop-v0.2.0` tag + 上传 deb（此后应用内更新检查开始工作）
+
 - [ ] 处理源会话遗留的 6 条待办（详见交接简报）（来自 zcode 交接）

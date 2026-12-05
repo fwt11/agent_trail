@@ -71,6 +71,13 @@
             <option value="" data-i18n="filter.all_projects">全部项目</option>
           </select>
         </label>
+        <label class="field">
+          <span data-i18n="filter.group">分组</span>
+          <select id="group-filter">
+            <option value="" data-i18n="filter.all_groups">全部分组</option>
+            <option value="none" data-i18n="filter.ungrouped">未分组</option>
+          </select>
+        </label>
         <label class="field" for="text-filter">
           <span data-i18n="filter.text_label">标题或目录</span>
           <input id="text-filter" type="search" placeholder="输入记忆中的线索…" autocomplete="off" maxlength="1000" data-i18n-attr="placeholder:filter.text_placeholder">
@@ -125,6 +132,9 @@
         <button id="chat-new" class="button chat-new-button" type="button">
           <span class="chat-new-plus" aria-hidden="true">＋</span><span data-i18n="chat.new">新建对话</span>
         </button>
+      </section>
+      <section class="chat-thread-search">
+        <input id="thread-search" type="search" autocomplete="off" maxlength="200" placeholder="…" data-i18n-attr="placeholder:chat.thread_search">
       </section>
       <section class="chat-threads-section" aria-labelledby="threads-heading">
         <h2 id="threads-heading" class="section-title" data-i18n="chat.threads">对话线程</h2>
@@ -247,6 +257,7 @@
   <dialog id="session-dialog" class="session-dialog" aria-labelledby="detail-title">
     <div class="dialog-topline">
       <span id="detail-source" class="source-badge"></span>
+      <button id="detail-rename" class="text-button" type="button" hidden data-i18n="session.rename">重命名</button>
       <button id="close-dialog" class="text-button" type="button" data-i18n="dialog.close">关闭</button>
     </div>
     <p class="eyebrow">SESSION DETAIL</p>
@@ -273,6 +284,34 @@
       <p id="detail-messages-status" class="messages-status" hidden></p>
       <div id="detail-messages" class="detail-messages" tabindex="0"></div>
     </section>
+  </dialog>
+  <dialog id="session-rename-dialog" class="session-rename-dialog" aria-labelledby="session-rename-title">
+    <div class="dialog-topline">
+      <h3 id="session-rename-title" class="section-title" data-i18n="session.rename_title">重命名会话</h3>
+      <button id="session-rename-close" class="text-button" type="button" data-i18n="dialog.close">关闭</button>
+    </div>
+    <label class="field" for="session-rename-input">
+      <span data-i18n="session.rename_label">新标题</span>
+      <input id="session-rename-input" type="text" maxlength="200" autocomplete="off">
+    </label>
+    <div class="dialog-actions">
+      <button id="session-rename-save" class="button button-accent" type="button" data-i18n="session.rename_save">保存</button>
+    </div>
+  </dialog>
+
+  <dialog id="session-group-dialog" class="session-group-dialog" aria-labelledby="session-group-title">
+    <div class="dialog-topline">
+      <h3 id="session-group-title" class="section-title" data-i18n="session.group_title">移动到分组</h3>
+      <button id="session-group-close" class="text-button" type="button" data-i18n="dialog.close">关闭</button>
+    </div>
+    <div id="session-group-list" class="session-group-list" role="radiogroup"></div>
+    <div class="session-group-new">
+      <input id="session-group-new-name" type="text" maxlength="60" autocomplete="off" placeholder="…" data-i18n-attr="placeholder:session.group_new_placeholder">
+      <button id="session-group-new-create" class="chip-toggle" type="button" data-i18n="session.group_new_create">新建并分配</button>
+    </div>
+    <div class="dialog-actions">
+      <button id="session-group-apply" class="button button-accent" type="button" data-i18n="session.group_apply">应用</button>
+    </div>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
