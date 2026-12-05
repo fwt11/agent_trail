@@ -29,6 +29,8 @@
 - [x] 0.2.0 会话管理四功能：改名/隐藏删除/单分组/标题检索（Rust 后端专属，前端 session_actions 能力开关；1121ab5..85ea409 + 8f8676f 版本号，54 测试全绿；SessionFilter::default limit=0 潜在 bug 顺手修掉）
 - [x] 聊天回合内容丢失修复（线上回归：minimax 长回合输出一停就消失）：根因是 ACP 回合只在成功路径落库、中途退出内容仅存内存；da37d05 对齐 Python 收束必落库 + 9d075e8 回合内 5s 增量 checkpoint（原地更新单行，超 Python 版）；换 Agent 取消在飞回合防旧 agent 重发；丢失数据从 minimax 本地库人工捞回 3 回合（库已备份 .bak-recover-20261205）
 - [x] Python 版卸载（pyapp 0.9.12）→ 桌面版 deb 0.2.0 上岗（2026-12-05）
+- [x] 0.2.4-0.2.6 三连修：① 对话归并排序按字符串比较时区混排的 ISO 串，恢复导入的 +08:00 消息被排到线程末尾伪装成「重启后对话丢失」（数据完整；排序改 Date.parse + 库内归一化 UTC，555ad7b）；② 技能详情（/api/skills/detail + SKILL.md 正文，2fbb6ba）；③ 技能页布局老 bug——.shell 基类 270px 侧栏列把技能矩阵压成窄条 + 详情改右栏面板（7067374）；教训：UI 改动必须起无头实例浏览器截图验收，dpkg -i 失败别过滤输出（lastore 自动更新占锁、sudo 按终端缓存凭据都会静默失败）
+
 - [x] 0.2.3 对话侧栏线程软隐藏（⋯ 隐藏对话 + 已隐藏对话恢复面板，chat_threads.hidden 列，33157e7）+ 聊天消息时间戳（用户=发送时间；助手=结束时间+耗时，chat_messages.duration_ms 列、回合收束覆盖 created_at 修正 checkpoint 首写的中途时间，a540de2/8a68135；58 测试全绿）
 
 - [x] 0.2.1 ACP 静默恢复失败修复（同线程同 agent 新回合无上下文）：session/load 报成功不代表真恢复、sessionId 入参兜底又让 session_changed 判不出——AcpClient 记 completed_turn，新客户端首回合有历史即注入 thread-history（宁冗余勿裸奔，ce0be5d）；
