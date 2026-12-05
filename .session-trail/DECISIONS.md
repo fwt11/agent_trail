@@ -131,3 +131,4 @@
 - 2026-12-05 桌面版 `--no-content-index` 不再连坐关闭 chat（对齐 Python 语义：正文索引关闭时chat still works）；项目记忆由 `--no-memory`/`SESSION_TRAIL_NO_MEMORY` 单独开关
 - 2026-12-05 会话改名/隐藏/分组是 Rust 版专属功能（用户拍板不做 Python 版）：会话行由扫描器全列覆盖 upsert，用户改动放独立 session_overlays/session_groups 覆盖层免疫重扫；删除=隐藏（源文件不动，agent 不受影响）；前端经 /api/status 的 session_actions 能力开关优雅降级，双版本共用前端互不破坏
 - 2026-12-05 应用内聊天持久化纪律（教训）：流式内容只存内存等于没存——收束必落库 + 回合内 5s checkpoint 原地更新（对齐各 agent CLI 逐事件落盘的习惯）；应用共享 SQLite，Python 版升级时不应引入依赖 Rust 专属列/表的行为
+- 2026-12-05 **Python 版停止维护，主线切换到桌面版**（用户拍板）：rust 分支合入 main（a796d16，21 提交，记忆冲突取并集）；ci.yml 删 Python 测试矩阵只留 desktop job、删 publish.yml（PyPI/PyApp 管线退役）、README 中英双语声明存档（a564616）。Python 代码保留在 src/ 不删——src/session_trail/static/ 是桌面版共享前端的单一事实源（build.rs 同步依赖），其余 Python 模块仅作历史参考。此后开发直接在 main 进行，桌面版发版打 desktop-vX.Y.Z tag；rust 分支留作历史指针

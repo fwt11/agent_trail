@@ -31,6 +31,6 @@
 - [x] Python 版卸载（pyapp 0.9.12）→ 桌面版 deb 0.2.0 上岗（2026-12-05）
 - [x] 0.2.1 ACP 静默恢复失败修复（同线程同 agent 新回合无上下文）：session/load 报成功不代表真恢复、sessionId 入参兜底又让 session_changed 判不出——AcpClient 记 completed_turn，新客户端首回合有历史即注入 thread-history（宁冗余勿裸奔，ce0be5d）；
 - [x] 0.2.1 对话侧栏：线程搜索（纯前端过滤）+ 条目 ⋯ 重命名/删除（/api/chat/threads/rename|delete，thread_actions 开关；线程物理删除区别于时间线会话的隐藏，6fe7d5d）
-- [ ] 发布首个桌面 Release：打 `desktop-v0.2.0` tag + 上传 deb（此后应用内更新检查开始工作）
+- [ ] 发布首个桌面 Release：打 `desktop-v0.2.1` tag + 上传 deb（此后应用内更新检查开始工作）；主线已切 main，PyPI 不再发版
 
 - [ ] 处理源会话遗留的 6 条待办（详见交接简报）（来自 zcode 交接）
