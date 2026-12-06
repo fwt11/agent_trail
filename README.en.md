@@ -4,7 +4,7 @@
 
 ## Install (desktop, current primary line)
 
-Requires Linux x86_64 (Windows/macOS planned).
+Requires Linux x86_64; a Windows NSIS installer ships with each release (real-machine verification ongoing); macOS is not planned.
 
 ### deb package (Debian / Ubuntu / Deepin, etc.)
 

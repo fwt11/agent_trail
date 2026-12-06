@@ -13,7 +13,7 @@
 
 ## 桌面版安装（当前主线）
 
-要求：Linux x86_64（Windows/macOS 规划中）。
+要求：Linux x86_64；Windows 提供 NSIS 安装器（随 Release 发布，真机验证进行中）；macOS 无计划。
 
 ### deb 包（Debian / Ubuntu / Deepin 等）
 

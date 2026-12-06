@@ -500,7 +500,8 @@ impl AcpClient {
             .request(
                 "session/prompt",
                 &serde_json::json!({"sessionId": session_id, "prompt": blocks}),
-                Some(Duration::from_secs(300)), // 安全网：正常回合远快于此
+                Some(Duration::from_secs(1800)), // 安全网：真实编码任务常超 5 分钟（跑测试/构建），
+                // 卡死回合由用户「停止」主动取消；实测 MiniMax 长回合 309s 被旧值误杀
             )
             .await?;
         #[cfg(test)]

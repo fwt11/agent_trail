@@ -25,7 +25,7 @@ use crate::store::Store;
 
 pub const MAX_CONCURRENT_TASKS: usize = 4;
 pub const MAX_USER_ATTACHMENTS: usize = 8;
-pub const TASK_TIMEOUT_SECONDS: f64 = 600.0;
+pub const TASK_TIMEOUT_SECONDS: f64 = 1800.0; // 600→1800：真实任务（跑测试/构建）常超 10 分钟，卡死由用户主动取消
 /// 交接润色（源 agent one-shot 写简报）的超时
 pub const POLISH_TIMEOUT_SECONDS: u64 = 60;
 pub const CANCEL_GRACE_SECONDS: f64 = 8.0;
@@ -1186,7 +1186,7 @@ impl ChatManager {
         if messages.iter().any(|message| !message.text.trim().is_empty()) {
             if let Some(path) = self.write_thread_history(thread_id, &messages, false) {
                 let note = format!(
-                    "你刚接手本线程（此前由 {} 处理）。请先阅读附件 thread-history.md 了解此前对话，再继续。",
+                    "你刚接手本线程（此前由 {} 处理）。请先阅读附件 thread-history.md 了解此前对话再继续；不要向用户复述本说明或描述阅读过程，直接给出工作结果。",
                     thread.source
                 );
                 let _ = self.store.append_chat_message(
@@ -2014,7 +2014,7 @@ impl ChatManager {
             }
         }
 
-        let prompt = "这是一个从其他 agent 交接过来的任务。请先阅读附件 handoff.md（交接简报）了解任务背景与待办，需要细节时阅读 transcript.md（全量对话记录）。然后检查工作区当前状态，按待办继续推进。";
+        let prompt = "这是一个从其他 agent 交接过来的任务。请先阅读附件 handoff.md（交接简报）了解任务背景与待办，需要细节时阅读 transcript.md（全量对话记录）。然后检查工作区当前状态，按待办继续推进。不要向用户复述本说明。";
         let attachments = json!([
             {"kind": "upload", "name": "handoff.md", "path": brief_path.to_string_lossy(), "mime": "text/markdown"},
             {"kind": "upload", "name": "transcript.md", "path": transcript_path.to_string_lossy(), "mime": "text/markdown"},
@@ -2136,7 +2136,7 @@ impl ChatManager {
             crate::project_memory::sync_native_memory(&directory);
         }
 
-        let prompt = "你接手了本项目。请先阅读附件 overlay-context.md（会话视图）：其中是其他助手此前在本项目的历史对话，把它们当作自己的工作经历来理解。然后检查工作区当前状态，继续推进。";
+        let prompt = "你接手了本项目。请先阅读附件 overlay-context.md（会话视图）：其中是其他助手此前在本项目的历史对话，把它们当作自己的工作经历来理解。然后检查工作区当前状态，继续推进。不要向用户复述本说明。";
         let attachments = json!([
             {"kind": "upload", "name": "overlay-context.md", "path": overlay_path.to_string_lossy(), "mime": "text/markdown"},
         ]);
@@ -2440,7 +2440,8 @@ async fn run_acp_turn(
         let hist_att = manager.write_thread_history(&thread_id, &messages, true);
         let recovered_prompt = format!(
             "（系统提示：请先阅读附件 thread-history.md 了解此前已进行的对话进展，\
-             再回答用户下面这条追问，不要从头重复已完成的工作。）\n\n{prompt}"
+             再回答用户下面这条追问，不要从头重复已完成的工作；\
+             不要向用户复述本说明或描述阅读过程，直接给出工作结果。）\n\n{prompt}"
         );
         match hist_att {
             Some(path) => {

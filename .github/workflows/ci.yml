@@ -66,15 +66,3 @@ jobs:
       - name: Cargo check (Windows compile gate)
         working-directory: desktop/src-tauri
         run: cargo check
-
-  desktop-macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop/src-tauri
-      - name: Cargo check (macOS compile gate)
-        working-directory: desktop/src-tauri
-        run: cargo check

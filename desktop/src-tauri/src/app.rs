@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::runtime::Runtime;
-#[cfg(target_os = "linux")] // SNI 托盘：Linux 专属
+#[cfg(target_os = "linux")] // SNI 托盘（zbus）：Linux 专属
 use crate::tray_sni::{self, MenuItem, MenuKind};
 
 /// 托盘菜单动作 id（dbusmenu item id，root=0 不可用）——Linux SNI 托盘专属
@@ -179,7 +179,7 @@ async fn bootstrap(handle: AppHandle) {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)] // 原生托盘：仅 Windows（macOS 无计划）
     setup_native_tray(&handle);
 }
 
@@ -333,9 +333,9 @@ fn toggle_autostart(handle: &AppHandle) -> bool {
     autolaunch.is_enabled().unwrap_or(false)
 }
 
-/// 非 Linux 平台的原生托盘（Tauri tray-icon）：打开控制台 / 退出。
-/// 真机（Windows 托盘 / macOS 菜单栏）行为待验证——CI 只验证编译与打包。
-#[cfg(not(target_os = "linux"))]
+/// Windows 原生托盘（Tauri tray-icon）：打开控制台 / 刷新 / 退出。
+/// 真机行为待验证——CI 只验证编译与打包。macOS 无计划（用户拍板）。
+#[cfg(windows)]
 fn setup_native_tray(handle: &tauri::AppHandle) {
     use tauri::menu::{Menu, MenuItem};
     use tauri::tray::TrayIconBuilder;
