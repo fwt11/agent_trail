@@ -2,6 +2,34 @@
 
 [中文](README.md) | English
 
+## Install (desktop, current primary line)
+
+Requires Linux x86_64 (Windows/macOS planned).
+
+### deb package (Debian / Ubuntu / Deepin, etc.)
+
+Download `session-trail-desktop_<version>_amd64.deb` from
+[GitHub Releases](https://github.com/fwt11/agent_trail/releases) (published per `desktop-v*` tag), then:
+
+```bash
+sudo dpkg -i session-trail-desktop_*_amd64.deb
+```
+
+Launch "Agent 足迹" from the app menu, or run `session-trail-desktop` directly.
+The in-app update check only notifies and never auto-installs: when the header badge shows a new
+version, download and install the new deb the same way.
+
+### Build from source
+
+```bash
+git clone https://github.com/fwt11/agent_trail.git
+cd agent_trail/desktop/src-tauri
+sh package.sh                                  # release build + deb packaging
+sudo dpkg -i target-v2/session-trail-desktop_*_amd64.deb
+```
+
+Build dependencies: Rust stable and the WebKitGTK dev libraries (see `.github/workflows/ci.yml`).
+
 > **⚠️ The project's primary line is now the desktop app (Rust + Tauri v2)**: see
 > [`desktop/`](desktop/src-tauri/). Linux install: `cd desktop/src-tauri && sh package.sh && sudo dpkg -i target-v2/session-trail-desktop_*.deb`.
 >
@@ -28,7 +56,7 @@ A local agent workbench: on one side a cross-agent session timeline — it disco
 - **Resume original session**: for tools whose resume path is verified, opens a new terminal in the original working directory
 - **Privacy first**: message bodies are indexed locally only (disable everything with `--no-content-index`) and never leave the machine; the HTTP console binds to 127.0.0.1 with a per-start high-entropy access token
 - **Honest degradation**: no native title → "Unnamed session"; unverified resume paths → no resume button; missing CLI → plainly reported. It never fakes capabilities
-- **Updates**: daily silent PyPI check (version metadata only, opt-out), new versions surface in the tray menu and console; upgrading is always user-initiated (tray orchestrates: stop serve → pip/pipx upgrade → restart serve); PEP 668 managed environments degrade to a manual command
+- **Updates**: daily silent check against GitHub Releases (`desktop-v*` version metadata only, opt-out via `SESSION_TRAIL_NO_UPDATE_CHECK`), surfaced as a header badge; notify-only, upgrading = installing the new deb (the Python version used PyPI and retired with it)
 - **i18n**: the console UI and tray menu ship in Simplified Chinese and English; the console follows your browser language (`?lang=en` / `?lang=zh-CN` to override), the tray follows `LANG` (`SESSION_TRAIL_LANG` overrides)
 
 ## Platform support
@@ -56,35 +84,12 @@ Data paths: Windows/macOS locations for the open-source CLIs are confirmed from 
 | Pi | ✅ | ✅ | ➖ | ➖ | bodies read from session JSONL; resume unverified |
 | DeepSeek Harness | ✅ | ➖ | ➖ | ➖ | bodies are zstd-compressed and not parsed under the zero-dependency rule; resume unverified |
 
-## Install
+## Install (Python version, archived)
 
-Requires Python ≥ 3.10 and Linux for the inotify live updates (other platforms degrade to polling). **Zero third-party runtime dependencies** — standard library only.
-
-### Single-file launcher (PyApp; recommended if you don't want to manage Python)
-
-Download the launcher for your platform from [GitHub Releases](https://github.com/fwt11/session_trail/releases)
-(`session-trail-linux-x64` / `-linux-arm64` / `-macos-x64` / `-macos-arm64` / `-windows-x64.exe`),
-`chmod +x` it and run. The first run downloads a bundled CPython runtime (~40MB) and installs
-session-trail from PyPI into a launcher-managed isolated environment; after that every start is
-instant and you never touch venv/pip.
-
-- Upgrades: the tray menu or `session-trail update` detects PyApp and runs `<launcher> self update`;
-- The Linux tray window still needs system GI bindings (the tray prints the `apt install` command when missing);
-- For offline/air-gapped environments use the pip channel below.
-
-### pip / source
-
-```bash
-pip install session-trail
-```
-
-Or from source:
-
-```bash
-git clone https://github.com/fwt11/session_trail.git
-cd session_trail
-pip install .
-```
+The Python version is unmaintained and no longer published: it used to ship via PyPI
+(`pip install session-trail`) and a PyApp single-file launcher, both retired when the desktop app
+became the primary line. The code stays under `src/` for reference. See the top
+"Install (desktop, current primary line)" section for the current app.
 
 ## Usage
 

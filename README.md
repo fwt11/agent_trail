@@ -11,6 +11,33 @@
 
 中文 | [English](README.en.md)
 
+## 桌面版安装（当前主线）
+
+要求：Linux x86_64（Windows/macOS 规划中）。
+
+### deb 包（Debian / Ubuntu / Deepin 等）
+
+从 [GitHub Releases](https://github.com/fwt11/agent_trail/releases) 下载
+`session-trail-desktop_<版本>_amd64.deb`（跟随 `desktop-v*` 标签发布），然后：
+
+```bash
+sudo dpkg -i session-trail-desktop_*_amd64.deb
+```
+
+装好后从应用菜单搜「Agent 足迹」启动，或直接运行 `session-trail-desktop`。
+应用内更新检查只提示不自动安装：顶栏出现新版角标后，按上面的方式重新下载安装即可。
+
+### 从源码构建
+
+```bash
+git clone https://github.com/fwt11/agent_trail.git
+cd agent_trail/desktop/src-tauri
+sh package.sh                                  # release 构建 + 打 deb
+sudo dpkg -i target-v2/session-trail-desktop_*_amd64.deb
+```
+
+构建依赖 Rust stable 与 WebKitGTK 开发库（清单见 `.github/workflows/ci.yml`）。
+
 本地 Agent 工作台：一边是跨 Agent 的会话时间线——自动发现你机器上各种编码 Agent 留下的会话记录，汇成一条按日期分组的统一视图；一边是应用内对话——直接和已安装的 Agent CLI 流式聊天，全程数据不出本机。
 
 ![时间线截图](docs/screenshot.png)
@@ -30,7 +57,7 @@
 - **回到原会话**：对真实验证过恢复路径的工具，在原工作目录起一个新终端执行对应恢复命令
 - **隐私优先**：正文只在本机索引（可用 `--no-content-index` 整体关闭），从不外传；HTTP 服务只绑定 127.0.0.1，每次启动生成高熵访问令牌
 - **诚实降级**：没有原生标题就显示"未命名会话"，恢复路径没验证过就不显示恢复按钮，CLI 不在 PATH 就如实提示，绝不伪造
-- **版本更新**：每日静默检查 PyPI（仅版本号元数据，可关闭），有新版时托盘菜单与控制台提示；升级必须显式点击（托盘编排：停 serve → pip/pipx 升级 → 重启 serve），PEP 668 受管环境诚实降级为手动命令
+- **版本更新**：应用内每日静默检查 GitHub Releases（仅 `desktop-v*` 版本元数据，`SESSION_TRAIL_NO_UPDATE_CHECK` 可关闭），有新版时顶栏角标提示；只提示不自动安装，升级 = 重新下载 deb（Python 版曾走 PyPI，随其退役）
 
 ## 平台支持
 
@@ -57,34 +84,9 @@
 | Pi | ✅ | ✅ | ➖ | ➖ | 正文读会话 JSONL；恢复未验证 |
 | DeepSeek Harness | ✅ | ➖ | ➖ | ➖ | 会话正文是 zstd 压缩格式，零依赖原则下不解析；恢复未验证 |
 
-## 安装
+## 安装（Python 版，已存档）
 
-要求：Python ≥ 3.10，Linux（inotify 实时监控为 Linux 特性，其余平台自动退化为轮询）。**零第三方运行时依赖**，纯标准库。
-
-### 单文件启动器（PyApp，不想配置 Python 环境的推荐方式）
-
-从 [GitHub Releases](https://github.com/fwt11/session_trail/releases) 下载对应平台的启动器
-（`session-trail-linux-x64` / `-linux-arm64` / `-macos-x64` / `-macos-arm64` / `-windows-x64.exe`），
-`chmod +x` 后直接运行。首次运行会下载内置 CPython 运行时（约 40MB）并从 PyPI 把
-session-trail 安装进它自管理的隔离环境，之后每次启动直达，用户全程不碰 venv/pip。
-
-- 升级：托盘菜单「升级」或 `session-trail update` 会自动识别 PyApp 并执行 `<启动器> self update`；
-- Linux 托盘窗口仍需系统 GI 绑定（缺库时托盘会提示 `apt install` 命令）；
-- 离线/内网环境请改用下方 pip 渠道。
-
-### pip / 源码
-
-```bash
-pip install session-trail
-```
-
-或从源码安装：
-
-```bash
-git clone https://github.com/fwt11/session_trail.git
-cd session_trail
-pip install .
-```
+Python 版已停止维护、不再发版：曾提供 PyPI（`pip install session-trail`）与 PyApp 单文件启动器两种渠道，随桌面版上线一并退役，代码保留在 `src/` 仅供历史参考。桌面版安装见顶部「桌面版安装（当前主线）」章节。
 
 ## 使用
 
