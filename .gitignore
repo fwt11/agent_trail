@@ -15,3 +15,9 @@ venv/
 .zcode/
 .claude/
 .kimi-code/
+
+# Rust 桌面版构建产物（desktop/src-tauri）
+desktop/src-tauri/target/
+desktop/src-tauri/target-check/
+desktop/src-tauri/target-v2/
+desktop/src-tauri/ui/

@@ -11,9 +11,13 @@ TC=${CARGO:-cargo}
 VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 VERSION=${VERSION:-0.1.0}
 echo "=== Release build (v$VERSION) ==="
-"$TC" build --release
+# --target-dir 必须显式指定：默认写 target/，而下方打包取 target-v2/——
+# 曾因此把旧二进制静默打进新版本 deb（0.2.8 首次打包踩坑）
+"$TC" build --release --target-dir target-v2
 BIN=target-v2/release/session-trail-desktop
 test -f "$BIN" || { echo "binary not found: $BIN"; exit 1; }
+# 二进制必须比 Cargo.toml 新（防旧二进制静默入包；改版本后必须重新构建）
+test "$BIN" -nt Cargo.toml || { echo "STALE BINARY: $BIN older than Cargo.toml — refusing to package"; exit 1; }
 
 # --- deb 包 ---
 PKG_DIR=target-v2/deb-pkg
