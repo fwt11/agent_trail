@@ -26,7 +26,12 @@ jobs:
           workspaces: desktop/src-tauri
       - name: Cargo test
         working-directory: desktop/src-tauri
-        run: cargo test
+        run: |
+          set -o pipefail
+          cargo test 2>&1 | tee /tmp/cargo-test.log || {
+            grep -E '^test .* FAILED|panicked at' /tmp/cargo-test.log | head -30 | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
       - name: Cargo build
         working-directory: desktop/src-tauri
         run: cargo build

@@ -3007,6 +3007,9 @@ t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
         manager.test_acp_override.lock().unwrap().replace(vec![
             fake_acp.to_string_lossy().into_owned(),
         ]);
+        // 可执行文件探测读进程 PATH：统一钉到假 agent 所在目录——任何 e2e 都
+        // 不得隐式依赖真机安装（CI runner 上没有 kimi/codex 等，曾全线红两天）
+        setup_env(home);
         manager
     }
 
@@ -3120,8 +3123,6 @@ t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
         let data = tempfile::tempdir().unwrap();
         let workdir = tempfile::tempdir().unwrap();
         let manager = make_manager(home.path(), data.path());
-        // 可执行文件探测读进程 PATH：钉到假 agent 所在目录，不依赖真机安装
-        setup_env(home.path());
         write_fake_agent(home.path());
 
         let thread = create_kimi_thread(&manager, home.path());
@@ -3304,6 +3305,7 @@ t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
 
     #[tokio::test]
     async fn attachment_no_snowball() {
+        let _guard = E2E_MUTEX.lock().unwrap();
         let home = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let manager = make_manager(home.path(), data.path());
@@ -3358,6 +3360,7 @@ t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
 
     #[tokio::test]
     async fn concurrent_limit_and_reentry() {
+        let _guard = E2E_MUTEX.lock().unwrap();
         let home = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let manager = make_manager(home.path(), data.path());
