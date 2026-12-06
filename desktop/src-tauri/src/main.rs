@@ -10,6 +10,7 @@ mod chat;
 mod content;
 mod handoff;
 mod launcher;
+mod logging;
 mod models;
 mod pathenv;
 mod project_memory;
@@ -58,6 +59,9 @@ enum Command {
         /// 禁用项目记忆三件套（PROJECT/DECISIONS/TASKS.md；交接不再初始化与更新）
         #[arg(long, default_value_t = false)]
         no_memory: bool,
+        /// 日志镜像到 stderr（desktop.log 始终写入数据目录）
+        #[arg(long, default_value_t = false)]
+        verbose: bool,
     },
     /// 一次性扫描各适配器并打印状态（JSONL，对齐 Python `scan`）
     Scan {
@@ -100,9 +104,17 @@ fn main() {
             no_watch,
             no_content_index,
             no_memory,
+            verbose,
         }) => {
-            let code =
-                server::serve_headless(port, home, data_dir, no_watch, no_content_index, no_memory);
+            let code = server::serve_headless(
+                port,
+                home,
+                data_dir,
+                no_watch,
+                no_content_index,
+                no_memory,
+                verbose,
+            );
             std::process::exit(code);
         }
         Some(Command::Scan { home, data_dir }) => {

@@ -55,9 +55,13 @@ pub async fn start_server(port: u16, runtime: Arc<Runtime>) -> Result<String, St
         chat.start_background();
     }
     let router = router(state);
+    crate::logging::info(&format!(
+        "server listening on 127.0.0.1:{port} (access key generated, never logged)"
+    ));
     tokio::spawn(async move {
         if let Err(error) = axum::serve(listener, router).await {
             eprintln!("[server] {error}");
+            crate::logging::error(&format!("serve loop exited: {error}"));
         }
     });
     Ok(format!("{base_url}/?key={key}"))
@@ -72,11 +76,18 @@ pub fn serve_headless(
     no_watch: bool,
     no_content_index: bool,
     no_memory: bool,
+    verbose: bool,
 ) -> i32 {
+    // 文件日志尽早初始化（后续 build_runtime 失败也能留痕）
+    let resolved_data_dir = data_dir.clone().map(std::path::PathBuf::from).or_else(|| {
+        dirs::home_dir().map(|home_dir| home_dir.join(".session-trail"))
+    });
+    crate::logging::init(resolved_data_dir.as_deref(), verbose);
     let runtime = match build_runtime(home, data_dir, !no_watch, !no_content_index, !no_memory) {
         Ok(runtime) => Arc::new(runtime),
         Err(error) => {
             eprintln!("[runtime] {error}");
+            crate::logging::error(&format!("runtime build failed: {error}"));
             return 1;
         }
     };
@@ -96,6 +107,7 @@ pub fn serve_headless(
             }
             Err(error) => {
                 eprintln!("[server] {error}");
+                crate::logging::error(&format!("server failed: {error}"));
                 1
             }
         }

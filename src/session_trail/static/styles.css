@@ -225,16 +225,16 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .loading-line:nth-child(3) { width: 78%; }
 .loading p { margin-top: 28px; color: var(--muted); font-size: 12px; }
 .timeline { padding-top: 9px; }
-.date-block { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 20px; padding: 30px 0 17px; animation: enter .35s ease-out both; }
+.date-block { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 14px; padding: 30px 0 17px; animation: enter .35s ease-out both; }
 .date-heading { padding-top: 3px; }
 .date-heading time { display: block; font-family: var(--font-display); font-size: 17px; font-weight: 700; }
 .date-heading span { display: block; margin-top: 4px; color: var(--muted); font-family: var(--font-mono); font-size: 9px; letter-spacing: .6px; }
 .date-items { min-width: 0; }
-.session-entry { position: relative; display: grid; grid-template-columns: 63px minmax(0, 1fr); gap: 16px; }
+.session-entry { position: relative; display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 12px; }
 .session-entry + .session-entry { margin-top: 15px; }
 .time-rail { position: relative; padding-top: 20px; text-align: right; color: var(--muted); font-family: var(--font-mono); font-size: 10px; }
-.time-rail::before { position: absolute; top: 26px; right: -21px; width: 7px; height: 7px; border: 2px solid var(--paper); border-radius: 50%; background: var(--forest); box-shadow: 0 0 0 1px var(--forest); content: ""; }
-.time-rail::after { position: absolute; top: 38px; right: -17px; bottom: -30px; width: 1px; background: var(--line); content: ""; }
+.time-rail::before { position: absolute; top: 26px; right: -12px; width: 7px; height: 7px; border: 2px solid var(--paper); border-radius: 50%; background: var(--forest); box-shadow: 0 0 0 1px var(--forest); content: ""; }
+.time-rail::after { position: absolute; top: 38px; right: -13px; bottom: -30px; width: 1px; background: var(--line); content: ""; }
 .session-entry:last-child .time-rail::after { bottom: 8px; }
 .session-card { min-width: 0; border: 1px solid var(--line); border-radius: 4px; background: var(--card); transition: border-color .18s, box-shadow .18s, transform .18s; }
 .session-card:hover { border-color: #b8beb3; box-shadow: 0 7px 22px rgba(32, 51, 45, .06); transform: translateY(-1px); }
@@ -480,6 +480,8 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .thread-meta { display: block; margin-top: 2px; color: var(--muted); font-family: var(--font-mono); font-size: 10px; }
+/* 审批可见性：挂起审批的线程 meta 行前置醒目提示 */
+.thread-meta.has-approval { color: var(--rust); font-weight: 700; }
 .thread-empty { margin: 12px 0 0; color: var(--muted); font-size: 12px; }
 .chat-area { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
 .chat-area .chat-approvals, .chat-area .composer { flex: none; }
@@ -1195,10 +1197,10 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .skills-header { display: flex; align-items: flex-end; justify-content: space-between; margin-bottom: 18px; }
 .skills-header h2 { margin: 0; font-family: var(--font-display); font-size: 24px; }
 .skills-hub { margin: 6px 0 0; color: var(--muted); font-family: var(--font-mono); font-size: 11px; }
-.skills-table { border: 1px solid var(--line); border-radius: 4px; background: var(--card); overflow-x: auto; }
+.skills-table { border: 1px solid var(--line); border-radius: 4px; background: var(--card); overflow-x: auto; width: fit-content; max-width: 100%; }
 .skills-row {
   display: grid;
-  grid-template-columns: minmax(220px, 1.8fr) var(--skill-agent-cols, repeat(6, minmax(88px, 1fr))) 110px;
+  grid-template-columns: minmax(220px, 360px) var(--skill-agent-cols, repeat(6, minmax(88px, 120px))) 88px;
   align-items: center;
   border-bottom: 1px solid var(--line);
 }

@@ -26,6 +26,8 @@ use crate::store::Store;
 pub const MAX_CONCURRENT_TASKS: usize = 4;
 pub const MAX_USER_ATTACHMENTS: usize = 8;
 pub const TASK_TIMEOUT_SECONDS: f64 = 600.0;
+/// 交接润色（源 agent one-shot 写简报）的超时
+pub const POLISH_TIMEOUT_SECONDS: u64 = 60;
 pub const CANCEL_GRACE_SECONDS: f64 = 8.0;
 pub const DEFAULT_MAX_PROMPT_CHARS: usize = 8000;
 pub const TITLE_MAX_CHARS: usize = 60;
@@ -1759,11 +1761,102 @@ impl ChatManager {
 
     // ---- handoff / overlay ----
 
-    pub fn create_handoff_thread(
+    /// 让源 agent 自己为交接写一份状态简报（Python 版 _try_polish 的移植）：
+    /// 仅 one-shot argv 后端可用（claude 是 stdin 模式；zcode 的 one-shot
+    /// 解析器忽略输出，显式跳过）；60s 超时，退出非 0、输出过短或解析为空
+    /// 一律返回 None，由调用方回退机械简报。
+    async fn try_polish(
+        &self,
+        source: &str,
+        session: &crate::models::ActivitySession,
+    ) -> Option<String> {
+        if source == "zcode" {
+            return None;
+        }
+        let backend = self.backend(source).ok()?;
+        if backend.prompt_via != PromptVia::Argv {
+            return None;
+        }
+        let executable = backend.resolve_executable()?;
+        let prompt = "你即将把当前任务交接给另一个 agent 继续。请基于我们这次会话的内容，\
+                      写一份 200-400 字的交接状态简报，包含：任务目标、已完成的关键步骤、\
+                      当前进行到哪、下一步建议。只输出简报本身，不要寒暄。";
+        let mut argv = backend.build_argv(None);
+        argv.push(prompt.to_string());
+        if resolve_executable(&backend.executable, &[]).is_none() && !argv.is_empty() {
+            // PATH 里没有该 CLI（托盘场景）：用候选目录探测到的绝对路径启动
+            argv[0] = executable;
+        }
+        let mut spawn = tokio::process::Command::new(&argv[0]);
+        spawn
+            .args(&argv[1..])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .env("PATH", crate::chat::parsers::user_path_dirs().join(":"));
+        let workdir = expand_user(&session.workdir);
+        if workdir.is_dir() {
+            spawn.current_dir(&workdir);
+        }
+        #[cfg(unix)]
+        spawn.process_group(0); // 独立进程组（对齐 one-shot 通道）
+        let child = spawn.spawn().ok()?;
+        let output = tokio::time::timeout(
+            Duration::from_secs(POLISH_TIMEOUT_SECONDS),
+            child.wait_with_output(),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let trimmed = stdout.trim();
+        if trimmed.chars().count() < 40 {
+            return None;
+        }
+        // 解析输出里的纯文本回复（stream-json 行或纯文本都容忍，与 Python 同逻辑）
+        let mut parts: Vec<String> = Vec::new();
+        for line in trimmed.lines() {
+            let line = line.trim();
+            if !line.starts_with('{') {
+                parts.push(line.to_string());
+                continue;
+            }
+            let Ok(payload) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if payload.get("role").and_then(Value::as_str) == Some("assistant") {
+                match payload.get("content") {
+                    Some(Value::String(content)) => parts.push(content.clone()),
+                    Some(Value::Array(blocks)) => {
+                        for block in blocks {
+                            if let Some(text) = block.get("text").and_then(Value::as_str) {
+                                parts.push(text.to_string());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let text = parts
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string();
+        if text.is_empty() { None } else { Some(text) }
+    }
+
+    pub async fn create_handoff_thread(
         &self,
         source_session: &str,
         target_source: &str,
         workdir: Option<&str>,
+        polish: bool,
     ) -> Result<(ChatThread, Value, PathBuf, PathBuf), ChatError> {
         let backend = self.backend(target_source)?;
         if backend.resolve_executable().is_none() {
@@ -1774,7 +1867,7 @@ impl ChatManager {
         #[allow(unused_assignments)]
         let mut base_title: Option<String> = None;
         let mut workdir = workdir.map(String::from);
-        let result: crate::handoff::HandoffResult;
+        let mut result: crate::handoff::HandoffResult;
         let mut session: Option<crate::models::ActivitySession> = None;
         if source_session.contains(':') {
             let (source, session_id) = source_session.split_once(':').unwrap();
@@ -1823,6 +1916,30 @@ impl ChatManager {
             }
         } else {
             return Err(ChatError("invalid source session".to_string()));
+        }
+        // 润色开关（Python 版 _try_polish 的移植）：让源 agent 先写一份交接状态
+        // 简报，成功则整份替换机械简报；失败在简报「最近对话」段前加降级标注。
+        // 仅 native session 源生效（__thread__ 派生没有可询问的源 agent，跳过）。
+        let mut polished = false;
+        let mut polish_note: Option<String> = None;
+        if polish && session.is_some() {
+            let origin_session = session.as_ref().unwrap();
+            match self.try_polish(&origin_session.source, origin_session).await {
+                Some(text) => {
+                    result.brief = text;
+                    polished = true;
+                }
+                None => {
+                    polish_note = Some("源 agent 不可用或润色失败，已使用机械简报。".to_string());
+                }
+            }
+        }
+        if let Some(note) = &polish_note {
+            result.brief = result.brief.replacen(
+                "## 最近对话（末尾部分）",
+                &format!("> {note}\n\n## 最近对话（末尾部分）"),
+                1,
+            );
         }
         let directory = match &workdir {
             Some(dir) => expand_user(dir),
@@ -1912,6 +2029,12 @@ impl ChatManager {
             None,
         );
         let mut stats = result.stats.as_object().cloned().unwrap_or_default();
+        if polish && session.is_some() {
+            stats.insert("polished".to_string(), json!(polished));
+            if let Some(note) = polish_note {
+                stats.insert("polish_note".to_string(), json!(note));
+            }
+        }
         stats.insert(
             "memory_created".to_string(),
             json!(memory_created),
@@ -2073,8 +2196,7 @@ impl ChatManager {
         Ok(stats)
     }
 
-    /// collect_underlay：给 /api/chat/thread 端点使用
-    #[allow(dead_code)] // chat_thread M2-7 接入
+    /// collect_underlay：/api/chat/thread 端点（M2-7 已接线）
     pub fn collect_underlay(&self, layers: &[Value], workdir: &str) -> Vec<Value> {
         let adapters = self.adapters_list();
         crate::handoff::collect_underlay(&self.store, &adapters, layers, workdir)
@@ -2823,7 +2945,18 @@ mod e2e_tests {
         std::fs::write(
             &script,
             r#"#!/usr/bin/env python3
-import json, sys, threading
+import json, os, sys, threading
+# 润色（one-shot -p）分支：输出一段 >=40 字简报后退出；FAKE_POLISH_MODE=short 模拟过短回退
+args = sys.argv[1:]
+if "-p" in args:
+    if os.environ.get("FAKE_POLISH_MODE") == "short":
+        sys.stdout.write("太短\n")
+    else:
+        sys.stdout.write("这是源 agent 润色的交接简报：任务目标是验证交接润色链路端到端可用，"
+                         "已完成假 agent 的 one-shot 分支改造，当前进行到测试验收阶段，"
+                         "下一步建议核对成功替换与降级回退两类用例的表现。\n")
+    sys.stdout.flush()
+    sys.exit(0)
 def send(p): sys.stdout.write(json.dumps(p, ensure_ascii=False)+"\n"); sys.stdout.flush()
 def loop():
     for line in sys.stdin:
@@ -2859,9 +2992,11 @@ t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
     }
 
     fn setup_env(home: &Path) {
+        // 假 agent 写在 home/bin 下：PATH 必须指到 bin 目录（否则登录 shell 目录里的
+        // 真 CLI 会抢先被解析到）
         std::env::set_var(
             "PATH",
-            format!("{}:/usr/bin:/bin", home.to_string_lossy()),
+            format!("{}:/usr/bin:/bin", home.join("bin").to_string_lossy()),
         );
     }
 
@@ -2979,10 +3114,14 @@ t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
 
     #[tokio::test]
     async fn handoff_dual_channel_and_thread_derivation() {
+        // setup_env 改进程 PATH：与其它动 PATH 的 e2e 串行（见 E2E_MUTEX 注释）
+        let _guard = E2E_MUTEX.lock().unwrap();
         let home = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let workdir = tempfile::tempdir().unwrap();
         let manager = make_manager(home.path(), data.path());
+        // 可执行文件探测读进程 PATH：钉到假 agent 所在目录，不依赖真机安装
+        setup_env(home.path());
         write_fake_agent(home.path());
 
         let thread = create_kimi_thread(&manager, home.path());
@@ -2991,7 +3130,9 @@ t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
                 &format!("__thread__:{}", thread.id),
                 "kimi-code",
                 Some(workdir.path().to_string_lossy().as_ref()),
+                false,
             )
+            .await
             .unwrap();
 
         assert!(derived.title.starts_with("[交接]"));
@@ -3010,6 +3151,155 @@ t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
         }
         assert!(brief_path.is_file());
         assert!(transcript_path.is_file());
+    }
+
+    // ---- 交接润色（polish）----
+
+    /// 插入一条 kimi 原生会话（指向空目录），供 native session 交接与润色路径使用
+    fn seed_native_session(manager: &Arc<ChatManager>, workdir: &Path, session_id: &str) {
+        let session = crate::models::ActivitySession {
+            source: "kimi-code".to_string(),
+            session_id: session_id.to_string(),
+            workdir: workdir.to_string_lossy().into_owned(),
+            updated_at: "2026-12-06T00:00:00+00:00".to_string(),
+            workdir_normalized: crate::models::normalize_path(&workdir.to_string_lossy()),
+            title: Some("源会话".to_string()),
+            title_source: "native".to_string(),
+            created_at: None,
+            additions: Some(1),
+            deletions: None,
+            files_changed: Some(1),
+            source_locator: String::new(),
+            resume_kind: "cli".to_string(),
+            resume_ref: Some("ref-1".to_string()),
+            source_missing: false,
+            archived: false,
+            adapter_version: 1,
+            source_fingerprint: "fp".to_string(),
+            last_scanned_at: "2026-12-06T00:00:00+00:00".to_string(),
+            group_id: None,
+        };
+        manager
+            .store
+            .replace_source("kimi-code", &[session], Some("fp"), "2026-12-06T00:00:00+00:00")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn handoff_polish_replaces_brief_on_success() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let workdir = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        setup_env(home.path());
+        write_fake_agent(home.path());
+        seed_native_session(&manager, workdir.path(), "polish-sess");
+
+        let (_thread, stats, brief_path, _) = manager
+            .create_handoff_thread(
+                "kimi-code:polish-sess",
+                "kimi-code",
+                Some(workdir.path().to_string_lossy().as_ref()),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats["polished"], json!(true));
+        let brief = std::fs::read_to_string(&brief_path).unwrap();
+        assert!(
+            brief.contains("润色的交接简报"),
+            "brief 应为润色文本，实际开头：{:.200}",
+            brief
+        );
+    }
+
+    #[tokio::test]
+    async fn handoff_polish_falls_back_with_note_when_too_short() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let workdir = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        setup_env(home.path());
+        write_fake_agent(home.path());
+        seed_native_session(&manager, workdir.path(), "polish-sess");
+        std::env::set_var("FAKE_POLISH_MODE", "short");
+        struct RemoveEnv;
+        impl Drop for RemoveEnv {
+            fn drop(&mut self) {
+                std::env::remove_var("FAKE_POLISH_MODE");
+            }
+        }
+        let _remove_env = RemoveEnv;
+
+        let (_thread, stats, brief_path, _) = manager
+            .create_handoff_thread(
+                "kimi-code:polish-sess",
+                "kimi-code",
+                Some(workdir.path().to_string_lossy().as_ref()),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats["polished"], json!(false));
+        assert!(stats["polish_note"].as_str().unwrap().contains("机械简报"));
+        let brief = std::fs::read_to_string(&brief_path).unwrap();
+        assert!(
+            brief.contains("已使用机械简报"),
+            "brief 应带降级标注：{:.200}",
+            brief
+        );
+    }
+
+    #[tokio::test]
+    async fn handoff_polish_skipped_for_thread_source() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let workdir = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        setup_env(home.path());
+        write_fake_agent(home.path());
+
+        let thread = create_kimi_thread(&manager, home.path());
+        let (_derived, stats, brief_path, _) = manager
+            .create_handoff_thread(
+                &format!("__thread__:{}", thread.id),
+                "kimi-code",
+                Some(workdir.path().to_string_lossy().as_ref()),
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(stats.get("polished").is_none(), "线程派生应整体跳过润色");
+        let brief = std::fs::read_to_string(&brief_path).unwrap();
+        assert!(!brief.contains("已使用机械简报"));
+    }
+
+    #[tokio::test]
+    async fn handoff_without_polish_keeps_mechanical_brief() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let workdir = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        setup_env(home.path());
+        write_fake_agent(home.path());
+        seed_native_session(&manager, workdir.path(), "polish-sess");
+
+        let (_thread, stats, brief_path, _) = manager
+            .create_handoff_thread(
+                "kimi-code:polish-sess",
+                "kimi-code",
+                Some(workdir.path().to_string_lossy().as_ref()),
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(stats.get("polished").is_none());
+        let brief = std::fs::read_to_string(&brief_path).unwrap();
+        assert!(!brief.contains("已使用机械简报"));
     }
 
     #[tokio::test]

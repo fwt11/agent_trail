@@ -1264,6 +1264,26 @@ impl Store {
         rows.collect()
     }
 
+    /// 每线程待审批计数（侧栏红点用）；无线程挂起审批时返回空表
+    pub fn pending_approval_counts(
+        &self,
+    ) -> Result<std::collections::HashMap<String, i64>, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        let mut statement = connection.prepare(
+            "SELECT thread_id, COUNT(*) FROM chat_approvals \
+             WHERE status='pending' GROUP BY thread_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut counts = std::collections::HashMap::new();
+        for row in rows {
+            let (thread_id, count) = row?;
+            counts.insert(thread_id, count);
+        }
+        Ok(counts)
+    }
+
     /// store.resolve_approval
     pub fn resolve_approval(
         &self,

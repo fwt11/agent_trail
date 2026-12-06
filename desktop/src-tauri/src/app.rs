@@ -69,6 +69,11 @@ fn set_webkit_env_defaults() {
 }
 
 async fn bootstrap(handle: AppHandle) {
+    // 0) 文件日志（GUI 失败也要留痕：~/.session-trail/desktop.log）
+    let verbose = std::env::var("SESSION_TRAIL_VERBOSE")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    crate::logging::init(None, verbose);
     // 1) 后端运行时（含首次扫描）在专用线程组装，避免阻塞主线程
     let built = tauri::async_runtime::spawn_blocking(|| {
         crate::server::build_runtime(None, None, true, true, true)
@@ -78,10 +83,12 @@ async fn bootstrap(handle: AppHandle) {
         Ok(Ok(runtime)) => Arc::new(runtime),
         Ok(Err(error)) => {
             eprintln!("[runtime] {error}");
+            crate::logging::error(&format!("gui runtime build failed: {error}"));
             return;
         }
         Err(error) => {
             eprintln!("[runtime] join: {error}");
+            crate::logging::error(&format!("gui runtime join failed: {error}"));
             return;
         }
     };
@@ -99,6 +106,7 @@ async fn bootstrap(handle: AppHandle) {
         Ok(url) => url,
         Err(error) => {
             eprintln!("[server] {error}");
+            crate::logging::error(&format!("gui server failed: {error}"));
             return;
         }
     };

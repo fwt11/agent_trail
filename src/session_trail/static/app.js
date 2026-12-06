@@ -119,6 +119,9 @@ const state = {
   groups: [],
   activeSession: null,
   workbench: { content_enabled: true, chat_enabled: true, session_actions: false },
+  // 渲染保状态（阶段 1）：上次渲染的会话集指纹 + 展开中的工作段（重建后回放）
+  renderedFingerprint: "",
+  expandedSegments: new Set(),
 };
 let apiKey = "";
 let requestSequence = 0;
@@ -255,6 +258,14 @@ async function api(path, options = {}) {
     } catch {
       error.payload = null;
     }
+    // 错误码化（阶段 1）：有稳定错误码且词典有译文时替换 message——
+    // 现有 tb(message) 调用点零改动即可显示本地化文案（查不到码时维持原文回退）
+    const code = error.payload?.code;
+    if (code) {
+      const key = `errcode.${code}`;
+      const translated = t(key);
+      if (translated && translated !== key) error.payload.message = translated;
+    }
     throw error;
   }
   return response.json();
@@ -291,6 +302,10 @@ async function loadTimeline({ quiet = false } = {}) {
     if (sequence !== requestSequence) return;
     state.sessions = result.sessions;
     document.getElementById("error-banner").hidden = true;
+    // 指纹未变则跳过全量重建（30s 心跳多数是白重建，还会摧毁展开的工作段与打开中的菜单）
+    const fingerprint = timelineFingerprint(state.sessions);
+    if (fingerprint === state.renderedFingerprint) return;
+    state.renderedFingerprint = fingerprint;
     renderTimeline();
   } catch (error) {
     if (sequence !== requestSequence) return;
@@ -319,30 +334,41 @@ async function loadSkills() {
   document.getElementById("skills-hub").textContent = `${t("skills.hub")}: ${result.hub}`;
   document.getElementById("skills-count").textContent = result.skills.length;
   table.replaceChildren();
+  table.style.setProperty(
+    "--skill-agent-cols",
+    `repeat(${Math.max(result.agents.length, 1)}, minmax(96px, 120px))`,
+  );
   const header = element("div", "skills-row skills-head");
   header.append(element("span", "skills-cell skill-name", t("skills.skill")));
   for (const agent of result.agents) header.append(element("span", "skills-cell skill-agent", agent.label));
   header.append(element("span", "skills-cell skill-actions", ""));
   table.append(header);
-  for (const skill of result.skills) {
-    const row = element("div", "skills-row");
-    const nameCell = element("button", "skills-cell skill-name skill-expand");
-    nameCell.type = "button";
-    nameCell.title = skill.description || skill.id;
-    nameCell.addEventListener("click", () => openSkillPanel(skill));
-    nameCell.append(
-      element("span", "", skill.name),
-      skill.in_hub ? element("span", "skill-hub-tag", t("skills.in_hub")) : element("span", "skill-hub-tag is-loose", t("skills.no_hub")),
-    );
-    row.append(nameCell);
-    for (const agent of result.agents) {
-      const presence = skill.present[agent.source];
-      const cell = element("span", `skills-cell skill-presence ${presence ? (presence.kind === "symlink" ? "is-symlink" : "is-entity") : "is-missing"}`);
-      if (presence) {
-        cell.textContent = presence.kind === "symlink" ? "⇄" : "●";
-        cell.title = presence.kind === "symlink" ? t("skills.symlink") : t("skills.entity");
-      } else {
-        cell.textContent = "—";
+  const refresh = (updated) => renderSkillsTable(updated.skills, result.agents);
+  for (const skill of result.skills) table.append(buildSkillRow(skill, result.agents, refresh));
+}
+
+// 矩阵单行构建：loadSkills 首次渲染与 install/remove 成功后的局部刷新共用，
+// refresh 为空时输出纯静态行（无安装/移除按钮）。
+function buildSkillRow(skill, agents, refresh) {
+  const row = element("div", "skills-row");
+  const nameCell = element("button", "skills-cell skill-name skill-expand");
+  nameCell.type = "button";
+  nameCell.title = skill.description || skill.id;
+  nameCell.addEventListener("click", () => openSkillPanel(skill));
+  nameCell.append(
+    element("span", "", skill.name),
+    skill.in_hub ? element("span", "skill-hub-tag", t("skills.in_hub")) : element("span", "skill-hub-tag is-loose", t("skills.no_hub")),
+  );
+  row.append(nameCell);
+  for (const agent of agents) {
+    const presence = skill.present[agent.source];
+    const cell = element("span", `skills-cell skill-presence ${presence ? (presence.kind === "symlink" ? "is-symlink" : "is-entity") : "is-missing"}`);
+    if (presence) {
+      cell.textContent = presence.kind === "symlink" ? "⇄" : "●";
+      cell.title = presence.kind === "symlink" ? t("skills.symlink") : t("skills.entity");
+    } else {
+      cell.textContent = "—";
+      if (refresh) {
         const install = element("button", "text-button skill-install", t("skills.install"));
         install.type = "button";
         install.addEventListener("click", async (event) => {
@@ -358,7 +384,7 @@ async function loadSkills() {
               body: JSON.stringify({ skill_path: skill.hub_path, agents: [agent.source] }),
             });
             showToast(t("skills.installed"));
-            renderSkillsTable(updated.skills, result.agents);
+            refresh(updated);
           } catch (err) {
             install.disabled = false;
             showToast(t("skills.failed"));
@@ -366,32 +392,32 @@ async function loadSkills() {
         });
         cell.append(install);
       }
-      row.append(cell);
     }
-    const actions = element("span", "skills-cell skill-actions");
-    const linked = Object.entries(skill.present).filter(([, v]) => v.kind === "symlink").map(([k]) => k);
-    if (linked.length) {
-      const removeBtn = element("button", "text-button skill-remove", t("skills.remove"));
-      removeBtn.type = "button";
-      removeBtn.addEventListener("click", async () => {
-        removeBtn.disabled = true;
-        try {
-          const updated = await api("/api/skills/remove", {
-            method: "POST",
-            body: JSON.stringify({ skill_name: skill.id, agents: linked }),
-          });
-          showToast(t("skills.removed"));
-          renderSkillsTable(updated.skills, result.agents);
-        } catch (err) {
-          removeBtn.disabled = false;
-          showToast(t("skills.failed"));
-        }
-      });
-      actions.append(removeBtn);
-    }
-    row.append(actions);
-    table.append(row);
+    row.append(cell);
   }
+  const actions = element("span", "skills-cell skill-actions");
+  const linked = Object.entries(skill.present).filter(([, v]) => v.kind === "symlink").map(([k]) => k);
+  if (linked.length && refresh) {
+    const removeBtn = element("button", "text-button skill-remove", t("skills.remove"));
+    removeBtn.type = "button";
+    removeBtn.addEventListener("click", async () => {
+      removeBtn.disabled = true;
+      try {
+        const updated = await api("/api/skills/remove", {
+          method: "POST",
+          body: JSON.stringify({ skill_name: skill.id, agents: linked }),
+        });
+        showToast(t("skills.removed"));
+        refresh(updated);
+      } catch (err) {
+        removeBtn.disabled = false;
+        showToast(t("skills.failed"));
+      }
+    });
+    actions.append(removeBtn);
+  }
+  row.append(actions);
+  return row;
 }
 
 // 技能详情对话框：行内数据先填，正文异步拉（/api/skills/detail 为桌面版后端专属，
@@ -446,32 +472,9 @@ function renderSkillsTable(skills, agents) {
   const table = document.getElementById("skills-table");
   table.style.setProperty(
     "--skill-agent-cols",
-    `repeat(${Math.max(agents.length, 1)}, minmax(96px, 1fr))`,
+    `repeat(${Math.max(agents.length, 1)}, minmax(96px, 120px))`,
   );
-  const rows = [];
-  for (const skill of skills) {
-    const row = element("div", "skills-row");
-    const nameCell = element("button", "skills-cell skill-name skill-expand");
-    nameCell.type = "button";
-    nameCell.title = skill.description || skill.id;
-    nameCell.addEventListener("click", () => openSkillPanel(skill));
-    nameCell.append(
-      element("span", "", skill.name),
-      skill.in_hub ? element("span", "skill-hub-tag", t("skills.in_hub")) : element("span", "skill-hub-tag is-loose", t("skills.no_hub")),
-    );
-    row.append(nameCell);
-    for (const agent of agents) {
-      const presence = skill.present[agent.source];
-      row.append(element("span", `skills-cell skill-presence ${presence ? (presence.kind === "symlink" ? "is-symlink" : "is-entity") : "is-missing"}`,
-        presence ? (presence.kind === "symlink" ? "⇄" : "●") : "—"));
-    }
-    row.append(element("span", "skills-cell skill-actions", ""));
-    rows.push(row);
-  }
-  table.style.setProperty(
-    "--skill-agent-cols",
-    `repeat(${Math.max(result.agents.length, 1)}, minmax(96px, 1fr))`,
-  );
+  const rows = skills.map((skill) => buildSkillRow(skill, agents, (updated) => renderSkillsTable(updated.skills, agents)));
   const head = table.querySelector(".skills-head");
   table.replaceChildren(...(head ? [head, ...rows] : rows));
 }
@@ -981,6 +984,13 @@ async function applySessionGroup() {
   }
 }
 
+// 渲染指纹：只取影响时间线呈现的字段。任何一条会话的标题/分组/时间/集合变化都会改变指纹。
+function timelineFingerprint(sessions) {
+  return sessions
+    .map((s) => `${s.source}:${s.session_id}:${s.updated_at}:${s.title ?? ""}:${s.group_id ?? ""}`)
+    .join("|");
+}
+
 function makeSegment(group) {
   const latest = group.sessions[0];
   const entry = element("article", "session-entry");
@@ -1019,8 +1029,15 @@ function makeSegment(group) {
     attachSessionActions(wrap, session);
     children.append(wrap);
   }
+  const segmentKey = `${group.source}:${latest.session_id}`;
+  if (state.expandedSegments.has(segmentKey)) {
+    children.hidden = false;
+    toggle.setAttribute("aria-expanded", "true");
+  }
   toggle.addEventListener("click", () => {
     children.hidden = !children.hidden;
+    if (children.hidden) state.expandedSegments.delete(segmentKey);
+    else state.expandedSegments.add(segmentKey);
     toggle.setAttribute("aria-expanded", String(!children.hidden));
   });
   card.append(toggle, children);
@@ -1641,10 +1658,18 @@ function renderThreadList() {
     const pathLine = element("span", "thread-path", thread.workdir || "");
     pathLine.title = thread.workdir || "";
     if (!thread.workdir) pathLine.hidden = true;
+    // 审批可见性：挂起审批的线程在 meta 行前置醒目提示（阶段 1 接线）
+    const pending = thread.approvals_pending ?? 0;
+    let metaText = `${sourceLabel(thread.source)} · ${formatTime(thread.updated_at)}`;
+    if (pending > 0) {
+      metaText = `${t("chat.approvals_pending_badge", { n: pending })} · ${metaText}`;
+      item.title = t("chat.approvals_pending_badge", { n: pending });
+      item.setAttribute("aria-label", metaText);
+    }
     body.append(
       titleEl,
       pathLine,
-      element("span", "thread-meta", `${sourceLabel(thread.source)} · ${formatTime(thread.updated_at)}`),
+      element("span", "thread-meta" + (pending > 0 ? " has-approval" : ""), metaText),
     );
     item.append(makeToolMark(thread.source), body);
     item.addEventListener("click", () => selectThread(thread.id).catch(() => {}));
@@ -2517,12 +2542,19 @@ function bindFsDialog() {
   });
 }
 
+// 用户是否停在消息流底部附近（80px 阈值）：流式期间上翻查看历史时不再被拽回底部
+function chatNearBottom() {
+  const container = document.getElementById("chat-messages");
+  if (!container) return true;
+  return container.scrollHeight - container.scrollTop - container.clientHeight < 80;
+}
+
 function appendStreamingBubble() {
   const container = document.getElementById("chat-messages");
   const agent = chatState.activeThread ? chatState.activeThread.source : chatState.selectedAgent;
   const bubble = makeMessageNode("assistant", "", { streaming: true, agent });
   container.append(bubble);
-  container.scrollTop = container.scrollHeight;
+  if (chatNearBottom()) container.scrollTop = container.scrollHeight;
   return bubble;
 }
 
@@ -2534,7 +2566,7 @@ function showTypingIndicator() {
   dots.append(element("i"), element("i"), element("i"));
   node.append(dots, element("span", "", t("chat.thinking")));
   container.append(node);
-  container.scrollTop = container.scrollHeight;
+  if (chatNearBottom()) container.scrollTop = container.scrollHeight;
 }
 
 function removeTypingIndicator() {
@@ -2554,7 +2586,7 @@ function startReveal(body) {
     shown = Math.min(shown + 14, current.length);
     body.dataset.shown = String(shown);
     body.innerHTML = markdownToHtml(current.slice(0, shown));
-    container.scrollTop = container.scrollHeight;
+    if (chatNearBottom()) container.scrollTop = container.scrollHeight;
     if (shown < current.length) {
       requestAnimationFrame(step);
     } else {
@@ -2808,7 +2840,7 @@ function handleChatEvent(threadId, event) {
       const blocksHost = bubble.querySelector(".chat-msg-blocks");
       renderBlocksInto(blocksHost, stream.blocks, { streaming: true });
     }
-    container.scrollTop = container.scrollHeight;
+    if (chatNearBottom()) container.scrollTop = container.scrollHeight;
     return;
   }
   if (event.type === "error") {
@@ -2821,7 +2853,7 @@ function handleChatEvent(threadId, event) {
       }
       const note = element("div", "chat-error", event.text || t("chat.agent_error"));
       container.append(note);
-      container.scrollTop = container.scrollHeight;
+      if (chatNearBottom()) container.scrollTop = container.scrollHeight;
     } else {
       showToast(event.text || t("chat.agent_error"));
     }
@@ -3051,6 +3083,15 @@ function renderApprovals(approvals) {
             body: JSON.stringify({ id: approval.id, option_id: option.optionId }),
           });
           card.remove();
+          // 侧栏角标即时同步：挂起计数减一（下一轮 threads 拉取会以服务端为准校正）
+          const activeThread = chatState.threads.find(
+            (item) => item.id === chatState.activeThreadId,
+          );
+          if (activeThread && (activeThread.approvals_pending ?? 0) > 0) {
+            activeThread.approvals_pending -= 1;
+            if (activeThread.approvals_pending <= 0) delete activeThread.approvals_pending;
+            renderThreadList();
+          }
         } catch (error) {
           button.disabled = false;
           showToast(t("chat.approval_failed"));
@@ -3269,7 +3310,8 @@ function bindControls() {
     checkWorkdirHistory().catch(() => {});
   });
   document.getElementById("chat-input").addEventListener("keydown", (event) => {
-    if (event.key === "Enter" && !event.shiftKey) {
+    // 输入法组合中的回车（选词确认）不算发送；keyCode 229 兜底 Safari 的 isComposing 时序差
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault();
       sendPrompt();
     }

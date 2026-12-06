@@ -24,13 +24,32 @@ fn chat_unavailable() -> Response {
 }
 
 fn chat_error(message: &str) -> Response {
-    let mut response = (
-        StatusCode::CONFLICT,
-        Json(serde_json::json!({"status": "unavailable", "message": message})),
-    )
-        .into_response();
+    let mut payload = serde_json::json!({"status": "unavailable", "message": message});
+    // 错误码化（阶段 1，渐进）：已知错误串补稳定 code，前端按 errcode.* 显示本地化文案。
+    // 键必须与 manager.rs 里的错误字面量保持一致。
+    if let Some(code) = error_code_for(message) {
+        payload["code"] = Value::from(code);
+    }
+    let mut response = (StatusCode::CONFLICT, Json(payload)).into_response();
     super::embed::apply_security_headers(response.headers_mut());
     response
+}
+
+/// manager 错误串 → 稳定错误码
+fn error_code_for(message: &str) -> Option<&'static str> {
+    match message {
+        "thread not found" => Some("thread_not_found"),
+        "attachment not found" => Some("attachment_not_found"),
+        "workdir does not exist" => Some("workdir_missing"),
+        "session not found" => Some("session_not_found"),
+        "overlay not found" => Some("overlay_not_found"),
+        "overlay ref corrupted" => Some("overlay_corrupted"),
+        "no underlay layers for this workdir" | "overlay has no layers" => {
+            Some("overlay_no_layers")
+        }
+        "chat unsupported for source" => Some("source_unsupported"),
+        _ => None,
+    }
 }
 
 fn invalid_request() -> Response {
@@ -90,12 +109,30 @@ pub async fn chat_capabilities() -> Response {
 }
 
 pub async fn chat_capabilities_real(State(state): State<SharedState>) -> Response {
-    let agents = state
+    let mut agents = state
         .runtime
         .chat
         .as_ref()
         .map(|chat| Value::Array(chat.capabilities()))
         .unwrap_or_else(|| Value::Array(Vec::new()));
+    // 额度油表（阶段 1 接线）：本机 quota 快照按 source 挂到对应 agent。
+    // 无快照的 agent 保持无 quota 字段（诚实缺省：无信息 ≠ 正常）。
+    if let (Some(data_dir), Some(agent_list)) =
+        (state.runtime.data_dir.as_ref(), agents.as_array_mut())
+    {
+        let snapshot = crate::quota::snapshot(data_dir, None);
+        for agent in agent_list.iter_mut() {
+            let source = agent
+                .get("source")
+                .and_then(Value::as_str)
+                .map(String::from);
+            if let (Some(source), Some(object)) = (source, agent.as_object_mut()) {
+                if let Some(entry) = snapshot.get(&source) {
+                    object.insert("quota".to_string(), entry.clone());
+                }
+            }
+        }
+    }
     json_response(serde_json::json!({ "agents": agents }))
 }
 
@@ -120,6 +157,26 @@ pub async fn chat_threads(
     let threads: Vec<Value> = threads
         .iter()
         .map(|thread| serde_json::to_value(thread).unwrap_or(Value::Null))
+        .collect();
+    // 审批可见性（阶段 1）：每线程挂起审批数，侧栏红点据此渲染
+    let approval_counts = state
+        .runtime
+        .store
+        .pending_approval_counts()
+        .unwrap_or_default();
+    let threads: Vec<Value> = threads
+        .into_iter()
+        .map(|mut thread| {
+            if let (Some(id), Some(object)) = (
+                thread.get("id").and_then(Value::as_str).map(String::from),
+                thread.as_object_mut(),
+            ) {
+                if let Some(count) = approval_counts.get(&id) {
+                    object.insert("approvals_pending".to_string(), Value::from(*count));
+                }
+            }
+            thread
+        })
         .collect();
     json_response(serde_json::json!({ "threads": threads }))
 }
@@ -196,10 +253,22 @@ pub async fn chat_thread(
         }
         messages_value.push(message_value);
     }
+    // underlay 接线（M2-7）：会话视图线程把 overlay_ref 里的 layers 物化为底层历史，
+    // 前端按时间戳与本线程消息归并展示
+    let underlay: Vec<Value> = if thread.overlay_ref.is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str::<Value>(&thread.overlay_ref)
+            .ok()
+            .and_then(|overlay| overlay.get("layers").cloned())
+            .and_then(|layers| serde_json::from_value::<Vec<Value>>(layers).ok())
+            .map(|layers| chat.collect_underlay(&layers, &thread.workdir))
+            .unwrap_or_default()
+    };
     json_response(serde_json::json!({
         "thread": serde_json::to_value(thread).unwrap_or(Value::Null),
         "messages": messages_value,
-        "underlay": [],
+        "underlay": underlay,
     }))
 }
 
@@ -784,7 +853,11 @@ pub async fn chat_handoff(
         Ok(value) => value,
         Err(response) => return response,
     };
-    match chat.create_handoff_thread(source_session, target_source, workdir) {
+    let polish = payload.get("polish").and_then(Value::as_bool).unwrap_or(false);
+    match chat
+        .create_handoff_thread(source_session, target_source, workdir, polish)
+        .await
+    {
         Ok((thread, stats, brief_path, transcript_path)) => {
             let mut response = Json(serde_json::json!({
                 "thread": serde_json::to_value(thread).unwrap_or(Value::Null),
