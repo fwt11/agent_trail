@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -60,6 +60,8 @@ struct Inner {
     modes: Mutex<Option<Value>>,
     permission_reply: mpsc::UnboundedSender<(i64, Value)>,
     cwd: String,
+    /// 会话活动计数：每收到 session/update / 审批请求 +1（prompt 看门狗的「进展」信号）
+    update_tick: AtomicU64,
     /// bind_client 绑定线程后设置的 thread_id（读循环同步回调使用）
     on_update_label: Mutex<String>,
 }
@@ -118,6 +120,7 @@ impl AcpClient {
             modes: Mutex::new(None),
             on_update: Mutex::new(None),
             on_update_label: Mutex::new(String::new()),
+            update_tick: AtomicU64::new(0),
             permission_reply: reply_tx,
             cwd: cwd.to_string(),
         }));
@@ -496,14 +499,53 @@ impl AcpClient {
             .unwrap()
             .clone()
             .ok_or_else(|| AcpError("session not established".to_string()))?;
-        let response = self
-            .request(
-                "session/prompt",
-                &serde_json::json!({"sessionId": session_id, "prompt": blocks}),
-                Some(Duration::from_secs(1800)), // 安全网：真实编码任务常超 5 分钟（跑测试/构建），
-                // 卡死回合由用户「停止」主动取消；实测 MiniMax 长回合 309s 被旧值误杀
-            )
-            .await?;
+        // 进度看门狗：session/update / 审批请求都算「有进展」并续期等待；
+        // 连续 IDLE_LIMIT 无任何通知才算真挂起（发 session/cancel 后报错）。
+        // 静态超时会误杀长任务——实测 MiniMax 跑测试 309s 被旧值 300s 掐掉，
+        // 而它实际还挂着 pending 工具调用。
+        const IDLE_LIMIT: Duration = Duration::from_secs(300);
+        const TOTAL_LIMIT: Duration = Duration::from_secs(4 * 3600);
+        let request_id = self.0.next_id.fetch_add(1, Ordering::SeqCst);
+        let (sender, mut receiver) = oneshot::channel();
+        self.0.pending.lock().unwrap().insert(request_id, sender);
+        let payload = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "session/prompt",
+            "params": {"sessionId": session_id, "prompt": blocks},
+        });
+        if let Err(error) = send_payload(&self.0, &payload).await {
+            self.0.pending.lock().unwrap().remove(&request_id);
+            return Err(AcpError(format!("agent pipe closed: {error}")));
+        }
+        let mut last_tick = self.0.update_tick.load(Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let response = loop {
+            match tokio::time::timeout(IDLE_LIMIT, &mut receiver).await {
+                Ok(Ok(result)) => break result,
+                Ok(Err(_)) => break Value::Null, // pending 被移除（进程关闭清场）
+                Err(_elapsed) => {
+                    let now = self.0.update_tick.load(Ordering::SeqCst);
+                    if now != last_tick {
+                        last_tick = now; // 有进展：续期，pending 保持在册
+                        continue;
+                    }
+                    if started.elapsed() >= TOTAL_LIMIT {
+                        self.0.pending.lock().unwrap().remove(&request_id);
+                        self.cancel().await;
+                        return Err(AcpError(
+                            "prompt exceeded absolute limit (4h) — cancelled".to_string(),
+                        ));
+                    }
+                    // 真挂起：IDLE 内无任何活动 → 取消回合并报错（内容有 checkpoint 不丢）
+                    self.0.pending.lock().unwrap().remove(&request_id);
+                    self.cancel().await;
+                    return Err(AcpError(
+                        "prompt stalled: no agent progress for 300s (cancelled)".to_string(),
+                    ));
+                }
+            }
+        };
         #[cfg(test)]
         eprintln!("[dbg acp] prompt response null={}", response.is_null());
         if response.is_null() {
@@ -668,6 +710,7 @@ fn dispatch(inner: &Arc<Inner>, message: Value) {
 
     match method.as_deref() {
         Some("session/request_permission") => {
+            inner.update_tick.fetch_add(1, Ordering::SeqCst); // 等审批也是活动（审批有自身超时）
             // 审批需阻塞等待用户点击（最多 300s）：交由上层任务处理，
             // 绝不能阻塞读循环，否则审批期间 ping/update/cancel 全部卡死。
             let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -691,6 +734,7 @@ fn dispatch(inner: &Arc<Inner>, message: Value) {
         // 这里是读循环的关键路径：更新必须先于响应处理（对齐 Python
         // 读线程内联调用 on_update 的行为），否则竞态丢失流式事件。
         Some("session/update") | Some("session/development/update") => {
+            inner.update_tick.fetch_add(1, Ordering::SeqCst);
             if let Some(update) = message
                 .get("params")
                 .and_then(|params| params.get("update"))
