@@ -60,3 +60,4 @@
   ②英文复述 = 换 Agent/断线恢复/交接/视图四处注入提示语的副作用 → 全部加「不要向用户复述本说明」抑制行；
   ③MiniMax 恢复语义地面真值（ACP 探针实测 atomcode 4.22.1）：`mcode acp` 存在且说 ACP，session/new 回 mvs_ id，agentCapabilities.loadSession=true，跨进程 session/load 可恢复并完成追问——「resume 不回传 id」的旧推断是错的，每轮注入属「宁冗余勿裸奔」设计（load 记忆保持探针结论不确定，维持冗余策略，复述已静音）。mcode 实为 npm 包 @minimax-ai/code（symlink → cli.js，需 node 在 PATH），位于 mise node bin。
 - [ ] 待办：desktop-v0.2.10 发版决策（含阶段 3 全部：暗色/设置/导出/维护/确认框/托盘/看门狗/首启引导/Windows NSIS）——Windows 安装器建议标记 pre-release（真机验证待做）；回合级日志埋点（desktop.log 只有服务启动层，回合事件欠账）。
+- [x] desktop-v0.2.10 发布流程（2026-12-07 收尾）：tag 已推（2d374b1，同提交 CI 三平台全绿 ✓）；本地 0.2.10 已装机（07:42 构建 + dpkg）。**GitHub 发布工作流双 job 卡死 8h+**（deb 的 cargo build 与 windows 的 cargo install tauri-cli 同时自 23:38 挂起，GitHub Actions 侧问题，代码无关）——待用户网页上 Cancel + Re-run。Release 发布后所有 0.2.9 用户将看到 ↑ 0.2.10 角标（更新链第二次闭环）。另：昨晚 23:45 定时关机未触发（用户 23:20 先自行关机，journal 证实 21:19/22:55/23:20 三次开停 + 今晨 07:16 开机）。
