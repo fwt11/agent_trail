@@ -21,6 +21,7 @@ mod server;
 mod settings;
 mod skills;
 mod store;
+#[cfg(target_os = "linux")] // SNI 托盘（zbus）：Linux 专属；win/mac 走 Tauri 原生托盘
 mod tray_sni;
 mod update;
 mod watch;

@@ -54,3 +54,27 @@ jobs:
           kill "$PID" 2>/dev/null || true
           rm -rf "$DATA_DIR"
           scripts/parity_check.sh "$BIN"
+
+  desktop-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - name: Cargo check (Windows compile gate)
+        working-directory: desktop/src-tauri
+        run: cargo check
+
+  desktop-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - name: Cargo check (macOS compile gate)
+        working-directory: desktop/src-tauri
+        run: cargo check

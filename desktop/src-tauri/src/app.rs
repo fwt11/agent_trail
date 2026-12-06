@@ -5,15 +5,23 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::runtime::Runtime;
+#[cfg(target_os = "linux")] // SNI 托盘：Linux 专属
 use crate::tray_sni::{self, MenuItem, MenuKind};
 
-/// 托盘菜单动作 id（dbusmenu item id，root=0 不可用）
+/// 托盘菜单动作 id（dbusmenu item id，root=0 不可用）——Linux SNI 托盘专属
+#[cfg(target_os = "linux")]
 const ACTION_OPEN_CONSOLE: i32 = 1;
+#[cfg(target_os = "linux")]
 const ACTION_REFRESH: i32 = 2;
+#[cfg(target_os = "linux")]
 const ACTION_AUTOSTART: i32 = 3;
+#[cfg(target_os = "linux")]
 const ACTION_ABOUT: i32 = 4;
+#[cfg(target_os = "linux")]
 const ACTION_QUIT: i32 = 5;
+#[cfg(target_os = "linux")]
 const ACTION_STATUS_ROW: i32 = 6;
+#[cfg(target_os = "linux")]
 const ACTION_CHECK_UPDATE: i32 = 7;
 
 /// 应用内共享：入口 URL + 后端运行时（单实例唤窗 / 菜单动作使用）
@@ -122,56 +130,68 @@ async fn bootstrap(handle: AppHandle) {
         eprintln!("[window] {error}");
     }
 
-    // 3) SNI 托盘（Linux；自绘 dbusmenu，保 Deepin 23 兼容语义）
-    let (action_tx, action_rx) = std::sync::mpsc::channel::<i32>();
-    let icon_bytes = include_bytes!("../icons/icon.png").as_slice();
-    match tray_sni::start(
-        "Agent 足迹".to_string(),
-        "跨 Agent 的工作足迹时间线".to_string(),
-        format!("v{} · 启动中…", env!("CARGO_PKG_VERSION")),
-        icon_bytes,
-        action_tx,
-    )
-    .await
+    // 3) 托盘：Linux 走自绘 SNI（Deepin 23 兼容）；win/mac 走 Tauri 原生托盘
+    #[cfg(target_os = "linux")]
     {
-        Ok(tray) => {
-            let autostart_on = autostart_enabled(&handle);
-            let locale = detect_locale().to_string_lossy().into_owned();
-            let _ = tray
-                .set_menu(tray_menu(
-                    format!("v{} · {}", env!("CARGO_PKG_VERSION"), tray_text(&locale, "starting", "启动中…", "Starting…")),
-                    autostart_on,
-                    &locale,
-                ))
-                .await;
-            // 服务已就绪：状态行换成运行中（触发面板 AboutToShow 重拉）
-            let port = runtime_url_port(&localized);
-            let _ = tray
-                .set_menu(tray_menu(
-                    format!(
-                        "v{} · {} 127.0.0.1:{}",
-                        env!("CARGO_PKG_VERSION"),
-                        tray_text(&locale, "running", "运行中", "Running"),
-                        port
-                    ),
-                    autostart_on,
-                    &locale,
-                ))
-                .await;
-            crate::logging::info(&format!("tray ready: running on 127.0.0.1:{port}"));
-            spawn_action_loop(handle.clone(), tray, action_rx);
+        let (action_tx, action_rx) = std::sync::mpsc::channel::<i32>();
+        let icon_bytes = include_bytes!("../icons/icon.png").as_slice();
+        match tray_sni::start(
+            "Agent 足迹".to_string(),
+            "跨 Agent 的工作足迹时间线".to_string(),
+            format!("v{} · 启动中…", env!("CARGO_PKG_VERSION")),
+            icon_bytes,
+            action_tx,
+        )
+        .await
+        {
+            Ok(tray) => {
+                let autostart_on = autostart_enabled(&handle);
+                let locale = detect_locale().to_string_lossy().into_owned();
+                let _ = tray
+                    .set_menu(tray_menu(
+                        format!(
+                            "v{} · {}",
+                            env!("CARGO_PKG_VERSION"),
+                            tray_text(&locale, "starting", "启动中…", "Starting…")
+                        ),
+                        autostart_on,
+                        &locale,
+                    ))
+                    .await;
+                // 服务已就绪：状态行换成运行中（触发面板 AboutToShow 重拉）
+                let port = runtime_url_port(&localized);
+                let _ = tray
+                    .set_menu(tray_menu(
+                        format!(
+                            "v{} · {} 127.0.0.1:{}",
+                            env!("CARGO_PKG_VERSION"),
+                            tray_text(&locale, "running", "运行中", "Running"),
+                            port
+                        ),
+                        autostart_on,
+                        &locale,
+                    ))
+                    .await;
+                crate::logging::info(&format!("tray ready: running on 127.0.0.1:{port}"));
+                spawn_action_loop(handle.clone(), tray, action_rx);
+            }
+            Err(error) => eprintln!("[tray] {error}"),
         }
-        Err(error) => eprintln!("[tray] {error}"),
     }
+
+    #[cfg(not(target_os = "linux"))]
+    setup_native_tray(&handle);
 }
 
 /// 托盘菜单文案（SESSION_TRAIL_LANG/LC_ALL/LANG → zh/en，与前端 i18n 契约一致）
+#[cfg(target_os = "linux")]
 fn tray_text(locale: &str, key: &str, zh: &str, en: &str) -> String {
     let _ = key;
     if locale.starts_with("zh") { zh.to_string() } else { en.to_string() }
 }
 
 /// 托盘菜单构建（状态行 + 动作项；两处调用去重）
+#[cfg(target_os = "linux")]
 fn tray_menu(status: String, autostart_on: bool, locale: &str) -> Vec<MenuItem> {
     let sep = |id: i32| MenuItem {
         id,
@@ -230,6 +250,7 @@ fn tray_menu(status: String, autostart_on: bool, locale: &str) -> Vec<MenuItem> 
     ]
 }
 
+#[cfg(target_os = "linux")]
 fn spawn_action_loop(handle: AppHandle, tray: tray_sni::TrayHandle, action_rx: std::sync::mpsc::Receiver<i32>) {
     std::thread::Builder::new()
         .name("tray-actions".to_string())
@@ -294,11 +315,13 @@ fn spawn_action_loop(handle: AppHandle, tray: tray_sni::TrayHandle, action_rx: s
         .expect("spawn tray action loop");
 }
 
+#[cfg(target_os = "linux")]
 fn autostart_enabled(handle: &AppHandle) -> bool {
     use tauri_plugin_autostart::ManagerExt;
     handle.autolaunch().is_enabled().unwrap_or(false)
 }
 
+#[cfg(target_os = "linux")]
 fn toggle_autostart(handle: &AppHandle) -> bool {
     use tauri_plugin_autostart::ManagerExt;
     let autolaunch = handle.autolaunch();
@@ -308,6 +331,42 @@ fn toggle_autostart(handle: &AppHandle) -> bool {
         let _ = autolaunch.enable();
     }
     autolaunch.is_enabled().unwrap_or(false)
+}
+
+/// 非 Linux 平台的原生托盘（Tauri tray-icon）：打开控制台 / 退出。
+/// 真机（Windows 托盘 / macOS 菜单栏）行为待验证——CI 只验证编译与打包。
+#[cfg(not(target_os = "linux"))]
+fn setup_native_tray(handle: &tauri::AppHandle) {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::TrayIconBuilder;
+    let open = MenuItem::with_id(handle, "open", "Open console", true, None::<&str>)
+        .expect("tray menu item");
+    let refresh = MenuItem::with_id(handle, "refresh", "Refresh", true, None::<&str>)
+        .expect("tray menu item");
+    let quit = MenuItem::with_id(handle, "quit", "Quit", true, None::<&str>)
+        .expect("tray menu item");
+    let menu = Menu::with_items(handle, &[&open, &refresh, &quit]).expect("tray menu");
+    let _ = TrayIconBuilder::with_id("main-tray")
+        .icon(
+            handle
+                .default_window_icon()
+                .cloned()
+                .expect("default window icon"),
+        )
+        .menu(&menu)
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_main_window(app),
+            "refresh" => {
+                if let Some(shared) = app.try_state::<Shared>() {
+                    shared.runtime.refresh();
+                }
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .build(handle)
+        .expect("build tray");
 }
 
 fn runtime_url_port(url: &str) -> String {

@@ -120,7 +120,8 @@ const state = {
   activeSession: null,
   workbench: { content_enabled: true, chat_enabled: true, session_actions: false },
   // 渲染保状态（阶段 1）：上次渲染的会话集指纹 + 展开中的工作段（重建后回放）
-  renderedFingerprint: "",
+  // null = 尚未渲染过（空数组的指纹是 ""，不能用空串当哨兵，否则 0 会话永远跳过首帧渲染）
+  renderedFingerprint: null,
   expandedSegments: new Set(),
 };
 let apiKey = "";
@@ -304,7 +305,11 @@ async function loadTimeline({ quiet = false } = {}) {
     document.getElementById("error-banner").hidden = true;
     // 指纹未变则跳过全量重建（30s 心跳多数是白重建，还会摧毁展开的工作段与打开中的菜单）
     const fingerprint = timelineFingerprint(state.sessions);
-    if (fingerprint === state.renderedFingerprint) return;
+    if (state.renderedFingerprint !== null && fingerprint === state.renderedFingerprint) {
+      // 数据未变：跳过重建，但恢复空态可见性（函数开头把 empty 藏了配合 loading）
+      document.getElementById("empty").hidden = state.sessions.length !== 0;
+      return;
+    }
     state.renderedFingerprint = fingerprint;
     renderTimeline();
   } catch (error) {
@@ -1048,6 +1053,38 @@ function makeSegment(group) {
   return entry;
 }
 
+
+// 首次运行引导（阶段 3）：0 会话 + 「全部」时间段时展示各 Agent 检测状态与隐私说明
+function renderOnboarding() {
+  const nodes = [
+    element("span", "empty-mark", "∅"),
+    element("h3", "", t("empty.title")),
+    element("p", "", t("empty.text")),
+    element("p", "onboard-heading", t("onboarding.heading")),
+  ];
+  const list = element("ul", "onboard-sources");
+  for (const status of state.statuses) {
+    const kind = status.kind || "unavailable";
+    const detected = kind === "ok" || kind === "experimental";
+    const dot = element(
+      "span",
+      `onboard-dot ${detected ? "is-ok" : kind === "error" ? "is-error" : "is-missing"}`,
+      detected ? "●" : kind === "error" ? "!" : "—",
+    );
+    const item = element("li", "onboard-source");
+    item.append(
+      dot,
+      element("span", "onboard-name", sourceLabel(status.source)),
+      element("span", "onboard-state", t(`onboarding.${detected ? "found" : kind === "error" ? "error" : kind === "incompatible" ? "incompatible" : "missing"}`)),
+    );
+    list.append(item);
+  }
+  nodes.push(list);
+  nodes.push(element("p", "onboard-note", t("onboarding.privacy")));
+  nodes.push(element("p", "onboard-note", t("filter.note")));
+  return nodes;
+}
+
 function renderTimeline() {
   const timeline = document.getElementById("timeline");
   timeline.replaceChildren();
@@ -1055,7 +1092,12 @@ function renderTimeline() {
     ? groupWorkSegments(state.sessions)
     : state.sessions.map((session) => ({ day: localDay(session.updated_at), sessions: [session], source: session.source }));
   document.getElementById("result-count").textContent = state.sessions.length;
-  document.getElementById("empty").hidden = state.sessions.length !== 0;
+  const emptyPanel = document.getElementById("empty");
+  emptyPanel.hidden = state.sessions.length !== 0;
+  // 首次运行引导：全部时间段也扫不到任何会话时，给出支持的 Agent 清单与隐私说明
+  if (state.sessions.length === 0) {
+    emptyPanel.replaceChildren(...renderOnboarding());
+  }
   const days = new Map();
   for (const group of groups) {
     if (!days.has(group.day)) days.set(group.day, []);
