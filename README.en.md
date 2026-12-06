@@ -9,7 +9,7 @@ Requires Linux x86_64; a Windows NSIS installer ships with each release (real-ma
 ### deb package (Debian / Ubuntu / Deepin, etc.)
 
 Download `session-trail-desktop_<version>_amd64.deb` from
-[GitHub Releases](https://github.com/fwt11/agent_trail/releases) (published per `desktop-v*` tag), then:
+[GitHub Releases](https://github.com/fwt11/session-trail/releases) (published per `desktop-v*` tag), then:
 
 ```bash
 sudo dpkg -i session-trail-desktop_*_amd64.deb
@@ -22,8 +22,8 @@ version, download and install the new deb the same way.
 ### Build from source
 
 ```bash
-git clone https://github.com/fwt11/agent_trail.git
-cd agent_trail/desktop/src-tauri
+git clone https://github.com/fwt11/session-trail.git
+cd session-trail/desktop/src-tauri
 sh package.sh                                  # release build + deb packaging
 sudo dpkg -i target-v2/session-trail-desktop_*_amd64.deb
 ```

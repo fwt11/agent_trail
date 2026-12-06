@@ -19,7 +19,7 @@ use serde_json::Value;
 
 /// 列表端点：桌面版发布用 `desktop-vX.Y.Z` tag（Python 版用裸 `vX.Y.Z`），
 /// `releases/latest` 无法按前缀过滤，故取前 30 条挑最新的桌面 tag。
-pub const RELEASES_URL: &str = "https://api.github.com/repos/fwt11/agent_trail/releases?per_page=30";
+pub const RELEASES_URL: &str = "https://api.github.com/repos/fwt11/session-trail/releases?per_page=30";
 pub const DESKTOP_TAG_PREFIX: &str = "desktop-v";
 pub const CHECK_INTERVAL_SECONDS: f64 = 86400.0;
 pub const FETCH_TIMEOUT_SECS: u64 = 10;

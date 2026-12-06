@@ -30,9 +30,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/fwt11/agent_trail"
-Repository = "https://github.com/fwt11/agent_trail"
-Issues = "https://github.com/fwt11/agent_trail/issues"
+Homepage = "https://github.com/fwt11/session-trail"
+Repository = "https://github.com/fwt11/session-trail"
+Issues = "https://github.com/fwt11/session-trail/issues"
 
 [project.optional-dependencies]
 # Linux 托盘用系统 GI（无需 extras）；Windows/macOS 托盘用这组

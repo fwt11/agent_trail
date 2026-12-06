@@ -17,7 +17,7 @@
 
 ### deb 包（Debian / Ubuntu / Deepin 等）
 
-从 [GitHub Releases](https://github.com/fwt11/agent_trail/releases) 下载
+从 [GitHub Releases](https://github.com/fwt11/session-trail/releases) 下载
 `session-trail-desktop_<版本>_amd64.deb`（跟随 `desktop-v*` 标签发布），然后：
 
 ```bash
@@ -30,8 +30,8 @@ sudo dpkg -i session-trail-desktop_*_amd64.deb
 ### 从源码构建
 
 ```bash
-git clone https://github.com/fwt11/agent_trail.git
-cd agent_trail/desktop/src-tauri
+git clone https://github.com/fwt11/session-trail.git
+cd session-trail/desktop/src-tauri
 sh package.sh                                  # release 构建 + 打 deb
 sudo dpkg -i target-v2/session-trail-desktop_*_amd64.deb
 ```

@@ -182,7 +182,7 @@ fn run_update(check: bool, data_dir: Option<String>) -> i32 {
         }
         None => {
             println!("无法获取最新版本（网络不可达或尚未发布 Release），请稍后重试或手动检查：");
-            println!("  https://github.com/fwt11/agent_trail/releases");
+            println!("  https://github.com/fwt11/session-trail/releases");
         }
     }
     1
