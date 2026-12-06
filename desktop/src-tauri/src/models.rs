@@ -240,7 +240,8 @@ pub fn normalize_path(value: &str) -> String {
     } else {
         value.to_string()
     };
-    let normalized = normpath_posix(&expanded);
+    #[allow(unused_mut)] // windows 分支转小写需要 mut
+    let mut normalized = normpath_posix(&expanded);
     #[cfg(windows)]
     {
         normalized = normalized.to_lowercase();
