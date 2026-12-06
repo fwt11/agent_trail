@@ -3,8 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
   <title>Agent 足迹 · 本地 Agent 工作台</title>
+  <script>
+    // 首帧前解析主题与语言，避免闪变（与 i18n.js / app.js 的解析与存储键保持一致）
+    (function () {
+      try {
+        var pref = localStorage.getItem("session-trail.theme") || "auto";
+        var dark = pref === "dark" ||
+          (pref === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        if (dark) document.documentElement.setAttribute("data-theme", "dark");
+        var saved = localStorage.getItem("session-trail.lang");
+        var lang = saved || ((navigator.language || "zh-CN").toLowerCase().indexOf("zh") === 0 ? "zh-CN" : "en");
+        document.documentElement.lang = lang;
+      } catch (error) { /* 隐私模式：维持亮色中文默认 */ }
+    })();
+  </script>
   <link rel="stylesheet" href="/styles.css">
   <script src="/i18n.js" defer></script>
   <script src="/app.js" defer></script>
@@ -34,6 +47,8 @@
         <button type="button" data-lang="zh-CN">中</button>
         <button type="button" data-lang="en">EN</button>
       </div>
+      <button id="theme-toggle" class="lang-switch" type="button" aria-label="切换主题">◐</button>
+      <button id="settings-button" class="lang-switch" type="button" aria-label="设置" title="设置">⚙</button>
       <button id="refresh-button" class="button button-icon" type="button" title="刷新足迹" aria-label="刷新足迹" data-i18n-attr="title:header.refresh;aria-label:header.refresh">
         <span class="refresh-symbol" aria-hidden="true">↻</span><span class="sr-only" data-i18n="header.refresh">刷新足迹</span>
       </button>
@@ -309,7 +324,10 @@
     <section class="messages-area">
       <div class="messages-topline">
         <h3 class="section-title" data-i18n="messages.heading">会话消息</h3>
-        <button id="load-messages" class="text-button" type="button" data-i18n="messages.load">加载正文</button>
+        <span class="messages-topline-actions">
+          <button id="export-session" class="text-button" type="button" data-i18n="export.session_item">导出 .md</button>
+          <button id="load-messages" class="text-button" type="button" data-i18n="messages.load">加载正文</button>
+        </span>
       </div>
       <p id="detail-messages-status" class="messages-status" hidden></p>
       <div id="detail-messages" class="detail-messages" tabindex="0"></div>
@@ -342,6 +360,40 @@
     <div class="dialog-actions">
       <button id="session-group-apply" class="button button-accent" type="button" data-i18n="session.group_apply">应用</button>
     </div>
+  </dialog>
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-text">
+    <p id="confirm-text"></p>
+    <div class="confirm-actions">
+      <button id="confirm-cancel" class="button" type="button" data-i18n="dialog.cancel">取消</button>
+      <button id="confirm-ok" class="button button-danger" type="button" data-i18n="dialog.confirm">确定</button>
+    </div>
+  </dialog>
+  <dialog id="settings-dialog" class="session-dialog" aria-labelledby="settings-title">
+    <h2 id="settings-title" class="section-title" data-i18n="settings.title">设置</h2>
+    <section class="settings-section">
+      <label class="field"><span data-i18n="settings.scan_interval">扫描安全网间隔（秒，60-3600）</span>
+        <input id="settings-interval" type="number" min="60" max="3600" step="30">
+      </label>
+      <button id="settings-save" class="button button-dark" type="button" data-i18n="settings.save">保存设置</button>
+    </section>
+    <section class="settings-section">
+      <h3 class="section-title" data-i18n="settings.maintenance">索引维护</h3>
+      <p id="maintenance-stats" class="settings-stats"></p>
+      <div class="settings-actions">
+        <button id="maintenance-backup" class="button" type="button" data-i18n="settings.backup">立即备份</button>
+        <button id="maintenance-vacuum" class="button" type="button" data-i18n="settings.vacuum">压缩索引</button>
+      </div>
+    </section>
+    <section class="settings-section">
+      <h3 class="section-title" data-i18n="settings.paths">路径</h3>
+      <p id="settings-datadir" class="settings-path"></p>
+      <div class="settings-actions">
+        <button id="open-data" class="text-button" type="button" data-i18n="settings.open_data">打开数据目录</button>
+        <button id="open-uploads" class="text-button" type="button" data-i18n="settings.open_uploads">打开附件目录</button>
+        <button id="open-backups" class="text-button" type="button" data-i18n="settings.open_backups">打开备份目录</button>
+      </div>
+    </section>
+    <button id="settings-close" class="text-button" type="button" data-i18n="dialog.close">关闭</button>
   </dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>

@@ -684,6 +684,8 @@ function attachSessionActions(container, session) {
   more.textContent = "⋯";
   more.title = t("session.actions");
   more.setAttribute("aria-label", t("session.actions"));
+  more.setAttribute("aria-haspopup", "menu");
+  more.setAttribute("aria-expanded", "false");
   more.addEventListener("click", (event) => {
     event.stopPropagation();
     const menu = container.querySelector(".session-action-menu");
@@ -691,8 +693,10 @@ function attachSessionActions(container, session) {
     const wasHidden = menu.hidden;
     for (const other of document.querySelectorAll(".session-action-menu")) other.hidden = true;
     menu.hidden = !wasHidden;
+    more.setAttribute("aria-expanded", String(!menu.hidden));
   });
   const menu = element("div", "session-action-menu");
+  menu.setAttribute("role", "menu");
   menu.hidden = true;
   const item = (label, handler) => {
     const button = element("button", "session-action-item", label);
@@ -774,7 +778,7 @@ async function loadHiddenThreads() {
 }
 
 async function hideSession(session) {
-  if (!window.confirm(t("session.hide_confirm", { title: sessionTitle(session) }))) return;
+  if (!(await confirmDialog(t("session.hide_confirm", { title: sessionTitle(session) })))) return;
   try {
     await api("/api/sessions/hide", {
       method: "POST",
@@ -877,7 +881,7 @@ function renderSessionGroupList() {
     deleteButton.type = "button";
     deleteButton.addEventListener("click", async (event) => {
       event.preventDefault();
-      if (!window.confirm(t("session.group_delete_confirm", { name: group.name }))) return;
+      if (!(await confirmDialog(t("session.group_delete_confirm", { name: group.name })))) return;
       try {
         await api("/api/sessions/groups/delete", {
           method: "POST",
@@ -1363,8 +1367,23 @@ function messageActionRow(thread, item, prevOwnUser) {
 
 // ---- 会话消息查看器（详情弹窗内） ----
 
+// ---- 通用确认对话框（阶段 2）：替代 window.confirm，Esc/取消=否，确定=是 ----
+function confirmDialog(message) {
+  return new Promise((resolve) => {
+    const dialog = document.getElementById("confirm-dialog");
+    document.getElementById("confirm-text").textContent = message;
+    dialog.onclose = () => resolve(dialog.returnValue === "true");
+    document.getElementById("confirm-ok").onclick = () => dialog.close("true");
+    document.getElementById("confirm-cancel").onclick = () => dialog.close("");
+    dialog.returnValue = ""; // 清掉上一次的 returnValue（close() 不重置它）
+    dialog.showModal();
+    document.getElementById("confirm-ok").focus();
+  });
+}
+
 function resetDetailMessages(session) {
   const button = document.getElementById("load-messages");
+  const exportButton = document.getElementById("export-session");
   const status = document.getElementById("detail-messages-status");
   const container = document.getElementById("detail-messages");
   container.replaceChildren();
@@ -1372,12 +1391,68 @@ function resetDetailMessages(session) {
   status.textContent = "";
   if (!state.workbench.content_enabled) {
     button.hidden = true;
+    exportButton.hidden = true;
     status.textContent = t("messages.status_disabled");
     return;
   }
   button.hidden = false;
+  exportButton.hidden = false;
   status.hidden = true;
   button.onclick = () => loadSessionMessages(session);
+  exportButton.onclick = () => exportSession(session);
+}
+
+// ---- 导出 Markdown（阶段 2）：会话正文与对话线程，按需拉取 + 纯前端下载 ----
+
+function downloadText(filename, content) {
+  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+function safeFilename(title) {
+  const cleaned = (title || "").replace(/[\\/:*?"<>|\n\r]+/g, " ").trim().slice(0, 60);
+  return cleaned || "export";
+}
+
+function messagesToMarkdown(title, messages) {
+  const lines = [`# ${title}`, ""];
+  for (const message of messages) {
+    const who = message.role === "user" ? t("export.user") : t("export.assistant");
+    lines.push(`## ${who}${message.created_at ? ` · ${message.created_at}` : ""}`, "", message.text || "", "");
+  }
+  return lines.join("\n");
+}
+
+async function exportSession(session) {
+  if (!session) return;
+  try {
+    const result = await api(
+      `/api/session/messages?source=${encodeURIComponent(session.source)}&session_id=${encodeURIComponent(session.session_id)}`,
+    );
+    if (result.status !== "ok") {
+      showToast(t(`messages.status_${result.status}`) || result.status);
+      return;
+    }
+    const title = sessionTitle(session);
+    downloadText(`${safeFilename(title)}.md`, messagesToMarkdown(title, result.messages || []));
+  } catch (error) {
+    showToast(t("export.failed"));
+  }
+}
+
+async function exportThread(thread) {
+  if (!thread) return;
+  try {
+    const result = await api(`/api/chat/thread?id=${encodeURIComponent(thread.id)}`);
+    const title = thread.title || t("chat.title");
+    downloadText(`${safeFilename(title)}.md`, messagesToMarkdown(title, result.messages || []));
+  } catch (error) {
+    showToast(t("export.failed"));
+  }
 }
 
 async function loadSessionMessages(session) {
@@ -1421,18 +1496,47 @@ function bindGlobalSearch() {
   const input = document.getElementById("global-search");
   const panel = document.getElementById("search-results");
   const timer = { id: null };
-  const close = () => { panel.hidden = true; };
+  const close = () => { panel.hidden = true; input.dataset.highlight = ""; };
+  const hits = () => [...panel.querySelectorAll(".search-hit")];
+  const highlight = (index) => {
+    const items = hits();
+    if (!items.length) return;
+    const next = (index + items.length) % items.length;
+    items.forEach((item, i) => item.classList.toggle("is-highlighted", i === next));
+    items[next].scrollIntoView({ block: "nearest" });
+    input.dataset.highlight = String(next);
+  };
+  const openHighlighted = () => {
+    const items = hits();
+    if (!items.length) return;
+    const index = Math.min(Number(input.dataset.highlight || 0), items.length - 1);
+    items[index].click();
+  };
   input.addEventListener("input", () => {
     clearTimeout(timer.id);
+    input.dataset.highlight = "";
     const query = input.value.trim();
     if (!query) { close(); panel.replaceChildren(); return; }
     timer.id = setTimeout(() => runGlobalSearch(query).catch(() => {}), 250);
   });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Escape") close();
+    if (event.key === "ArrowDown") { event.preventDefault(); highlight(Number(input.dataset.highlight || -1) + 1); }
+    if (event.key === "ArrowUp") { event.preventDefault(); highlight(Number(input.dataset.highlight || 1) - 1); }
+    if (event.key === "Enter") { event.preventDefault(); openHighlighted(); }
   });
   document.addEventListener("click", (event) => {
     if (!event.target.closest(".global-search")) close();
+  });
+  // 快捷键：非输入场景按「/」聚焦全文搜索
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "/" || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.target;
+    if (target instanceof HTMLElement &&
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" ||
+         target.isContentEditable || target.closest("dialog[open]"))) return;
+    event.preventDefault();
+    if (!input.disabled) input.focus();
   });
 }
 
@@ -1469,6 +1573,9 @@ async function runGlobalSearch(query) {
     }
     const footer = element("p", "search-note", t("search.result_count", { n: result.hits.length }));
     panel.append(footer);
+    // 默认高亮第一条：Enter 直接打开
+    const first = panel.querySelector(".search-hit");
+    if (first) { first.classList.add("is-highlighted"); input.dataset.highlight = "0"; }
   }
   panel.hidden = false;
 }
@@ -1699,8 +1806,10 @@ function attachThreadActions(item, thread, titleEl) {
     const wasHidden = menu.hidden;
     for (const other of document.querySelectorAll(".thread-action-menu")) other.hidden = true;
     menu.hidden = !wasHidden;
+    more.setAttribute("aria-expanded", String(!menu.hidden));
   });
   const menu = element("div", "thread-action-menu");
+  menu.setAttribute("role", "menu");
   menu.hidden = true;
   const renameButton = element("button", "session-action-item", t("chat.thread_rename"));
   renameButton.type = "button";
@@ -1721,7 +1830,7 @@ function attachThreadActions(item, thread, titleEl) {
   deleteButton.addEventListener("click", async (event) => {
     event.stopPropagation();
     menu.hidden = true;
-    if (!window.confirm(t("chat.thread_delete_confirm", { title: thread.title || t("chat.title") }))) return;
+    if (!(await confirmDialog(t("chat.thread_delete_confirm", { title: thread.title || t("chat.title") })))) return;
     try {
       await api("/api/chat/threads/delete", {
         method: "POST",
@@ -1734,7 +1843,17 @@ function attachThreadActions(item, thread, titleEl) {
       showToast(t("toast.thread_delete_failed"));
     }
   });
-  menu.append(renameButton, hideButton, deleteButton);
+  // 导出对话（阶段 2）：按需拉取整线程并下载 Markdown
+  const exportButton = element("button", "session-action-item", t("export.thread_item"));
+  exportButton.type = "button";
+  exportButton.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    menu.hidden = true;
+    exportButton.disabled = true;
+    await exportThread(thread);
+    exportButton.disabled = false;
+  });
+  menu.append(renameButton, hideButton, exportButton, deleteButton);
   item.append(more, menu);
 }
 
@@ -1955,7 +2074,7 @@ function renderViewChip(thread) {
 // ---- 消息动作：回滚删除 / 编辑预填 / 重新生成 ----
 
 async function rollbackDelete(thread, item) {
-  if (!window.confirm(t("chat.msg_delete_confirm"))) return;
+  if (!(await confirmDialog(t("chat.msg_delete_confirm")))) return;
   try {
     await api("/api/chat/messages/delete", {
       method: "POST",
@@ -1968,7 +2087,7 @@ async function rollbackDelete(thread, item) {
 }
 
 async function editMessage(thread, item) {
-  if (!window.confirm(t("chat.msg_edit_confirm"))) return;
+  if (!(await confirmDialog(t("chat.msg_edit_confirm")))) return;
   try {
     await api("/api/chat/messages/delete", {
       method: "POST",
@@ -1993,7 +2112,7 @@ async function editMessage(thread, item) {
 
 async function regenerateFrom(thread, userMsg) {
   if (chatState.streams[thread.id]) return;
-  if (!window.confirm(t("chat.msg_regen_confirm"))) return;
+  if (!(await confirmDialog(t("chat.msg_regen_confirm")))) return;
   setChatMode("thread");
   try {
     await api("/api/chat/messages/delete", {
@@ -3380,6 +3499,17 @@ function bindControls() {
     if (event.target === event.currentTarget) event.currentTarget.close();
   });
   document.getElementById("handoff-create").addEventListener("click", createHandoff);
+  // Esc 关闭打开中的动作菜单（并复位 aria-expanded）
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    const open = document.querySelectorAll(
+      ".session-action-menu:not([hidden]), .thread-action-menu:not([hidden])");
+    if (!open.length) return;
+    for (const menu of open) menu.hidden = true;
+    for (const button of document.querySelectorAll('[aria-haspopup="menu"]')) {
+      button.setAttribute("aria-expanded", "false");
+    }
+  });
   document.addEventListener("click", (event) => {
     for (const menu of document.querySelectorAll(".config-chip-menu, .agent-switch-menu")) {
       if (menu.hidden) continue;
@@ -3550,6 +3680,74 @@ function bindControls() {
   });
 }
 
+// ---- 设置页（阶段 2）：扫描间隔 + 索引维护 + 路径直达 ----
+
+function fmtBytes(bytes) {
+  if (!bytes || bytes <= 0) return "0 KB";
+  if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+async function refreshMaintenance() {
+  try {
+    const result = await api("/api/maintenance");
+    document.getElementById("maintenance-stats").textContent = t("settings.stats_line", {
+      sessions: result.stats?.sessions ?? 0,
+      threads: result.stats?.threads ?? 0,
+      chat: result.stats?.chat_messages ?? 0,
+      index: fmtBytes(result.index_bytes),
+      uploads: fmtBytes(result.uploads_bytes),
+    });
+    document.getElementById("settings-datadir").textContent = result.data_dir || "";
+  } catch (error) { /* 静默：统计失败不打断设置页 */ }
+}
+
+async function openSettings() {
+  document.getElementById("settings-dialog").showModal();
+  await refreshMaintenance();
+  const settings = await api("/api/settings").catch(() => ({}));
+  document.getElementById("settings-interval").value = settings.scan_interval_secs || 300;
+}
+
+async function openPath(target) {
+  try {
+    const result = await api("/api/open-path", {
+      method: "POST",
+      body: JSON.stringify({ target }),
+    });
+    showToast(result.path || t("settings.open_ok"));
+  } catch (error) {
+    showToast(error.payload?.message ? tb(error.payload.message) : t("open.failed"));
+  }
+}
+
+// ---- 主题（auto/light/dark 三态；首帧前的解析在 index.html 内联脚本里，键与逻辑保持一致）----
+const THEME_KEY = "session-trail.theme";
+
+function resolveDark(pref) {
+  return pref === "dark" ||
+    (pref === "auto" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+}
+
+function applyTheme() {
+  const pref = localStorage.getItem(THEME_KEY) || "auto";
+  document.documentElement.dataset.theme = resolveDark(pref) ? "dark" : "light";
+  const button = document.getElementById("theme-toggle");
+  if (button) {
+    button.textContent = pref === "auto" ? "◐" : pref === "dark" ? "☾" : "☀";
+    button.title = t("theme." + pref);
+    button.setAttribute("aria-label", button.title);
+  }
+}
+
+function cycleTheme() {
+  const order = ["auto", "light", "dark"];
+  const next = order[(order.indexOf(localStorage.getItem(THEME_KEY) || "auto") + 1) % order.length];
+  try { localStorage.setItem(THEME_KEY, next); } catch (error) { /* 隐私模式 */ }
+  applyTheme();
+  showToast(t("theme." + next));
+}
+
 async function initialize() {
   const params = new URLSearchParams(window.location.search);
   const urlKey = params.get("key");
@@ -3563,6 +3761,51 @@ async function initialize() {
   }
   if (urlKey) history.replaceState({}, "", window.location.pathname);
   bindControls();
+  // 设置页（阶段 2）
+  document.getElementById("settings-button").addEventListener("click", openSettings);
+  document.getElementById("settings-close").addEventListener("click", () => {
+    document.getElementById("settings-dialog").close();
+  });
+  document.getElementById("settings-save").addEventListener("click", async () => {
+    const seconds = Number(document.getElementById("settings-interval").value) || 300;
+    try {
+      await api("/api/settings", { method: "PUT", body: JSON.stringify({ scan_interval_secs: seconds }) });
+      showToast(t("settings.saved"));
+    } catch (error) {
+      showToast(error.payload?.message ? tb(error.payload.message) : t("settings.save_failed"));
+    }
+  });
+  document.getElementById("maintenance-backup").addEventListener("click", async (event) => {
+    event.target.disabled = true;
+    try {
+      const result = await api("/api/maintenance/backup", { method: "POST" });
+      showToast(t("settings.backed_up", { path: result.path || "" }));
+      await refreshMaintenance();
+    } catch (error) {
+      showToast(t("open.failed"));
+    }
+    event.target.disabled = false;
+  });
+  document.getElementById("maintenance-vacuum").addEventListener("click", async (event) => {
+    event.target.disabled = true;
+    try {
+      await api("/api/maintenance/vacuum", { method: "POST" });
+      showToast(t("settings.vacuumed"));
+      await refreshMaintenance();
+    } catch (error) {
+      showToast(t("open.failed"));
+    }
+    event.target.disabled = false;
+  });
+  for (const target of ["data", "uploads", "backups"]) {
+    document.getElementById(`open-${target}`).addEventListener("click", () => openPath(target));
+  }
+  // 主题：三态循环 + 跟随系统变化
+  document.getElementById("theme-toggle").addEventListener("click", cycleTheme);
+  applyTheme();
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if ((localStorage.getItem(THEME_KEY) || "auto") === "auto") applyTheme();
+  });
   await loadStatus();
   // 工作台能力开关：内容索引/聊天被禁用时收起对应入口。
   const chatTab = document.querySelector('.view-tab[data-view="chat"]');

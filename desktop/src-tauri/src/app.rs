@@ -14,6 +14,7 @@ const ACTION_AUTOSTART: i32 = 3;
 const ACTION_ABOUT: i32 = 4;
 const ACTION_QUIT: i32 = 5;
 const ACTION_STATUS_ROW: i32 = 6;
+const ACTION_CHECK_UPDATE: i32 = 7;
 
 /// 应用内共享：入口 URL + 后端运行时（单实例唤窗 / 菜单动作使用）
 struct Shared {
@@ -135,160 +136,98 @@ async fn bootstrap(handle: AppHandle) {
     {
         Ok(tray) => {
             let autostart_on = autostart_enabled(&handle);
+            let locale = detect_locale().to_string_lossy().into_owned();
             let _ = tray
-                .set_menu(vec![
-                    MenuItem {
-                        id: ACTION_STATUS_ROW,
-                        label: format!(
-                            "v{} · 启动中…",
-                            env!("CARGO_PKG_VERSION")
-                        ),
-                        kind: MenuKind::Standard,
-                        enabled: false,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: ACTION_OPEN_CONSOLE,
-                        label: "打开控制台".to_string(),
-                        kind: MenuKind::Standard,
-                        enabled: true,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: ACTION_REFRESH,
-                        label: "立即刷新".to_string(),
-                        kind: MenuKind::Standard,
-                        enabled: true,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: 0,
-                        label: String::new(),
-                        kind: MenuKind::Separator,
-                        enabled: false,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: ACTION_AUTOSTART,
-                        label: "开机自启".to_string(),
-                        kind: MenuKind::Standard,
-                        enabled: true,
-                        checked: Some(autostart_on),
-                    },
-                    MenuItem {
-                        id: 0,
-                        label: String::new(),
-                        kind: MenuKind::Separator,
-                        enabled: false,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: ACTION_ABOUT,
-                        label: format!(
-                            "关于 session-trail（v{}）",
-                            env!("CARGO_PKG_VERSION")
-                        ),
-                        kind: MenuKind::Standard,
-                        enabled: false,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: 0,
-                        label: String::new(),
-                        kind: MenuKind::Separator,
-                        enabled: false,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: ACTION_QUIT,
-                        label: "退出".to_string(),
-                        kind: MenuKind::Standard,
-                        enabled: true,
-                        checked: None,
-                    },
-                ])
+                .set_menu(tray_menu(
+                    format!("v{} · {}", env!("CARGO_PKG_VERSION"), tray_text(&locale, "starting", "启动中…", "Starting…")),
+                    autostart_on,
+                    &locale,
+                ))
                 .await;
             // 服务已就绪：状态行换成运行中（触发面板 AboutToShow 重拉）
             let port = runtime_url_port(&localized);
             let _ = tray
-                .set_menu(vec![
-                    MenuItem {
-                        id: ACTION_STATUS_ROW,
-                        label: format!(
-                            "v{} · 运行中 127.0.0.1:{}",
-                            env!("CARGO_PKG_VERSION"),
-                            port
-                        ),
-                        kind: MenuKind::Standard,
-                        enabled: false,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: ACTION_OPEN_CONSOLE,
-                        label: "打开控制台".to_string(),
-                        kind: MenuKind::Standard,
-                        enabled: true,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: ACTION_REFRESH,
-                        label: "立即刷新".to_string(),
-                        kind: MenuKind::Standard,
-                        enabled: true,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: 0,
-                        label: String::new(),
-                        kind: MenuKind::Separator,
-                        enabled: false,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: ACTION_AUTOSTART,
-                        label: "开机自启".to_string(),
-                        kind: MenuKind::Standard,
-                        enabled: true,
-                        checked: Some(autostart_on),
-                    },
-                    MenuItem {
-                        id: 0,
-                        label: String::new(),
-                        kind: MenuKind::Separator,
-                        enabled: false,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: ACTION_ABOUT,
-                        label: format!(
-                            "关于 session-trail（v{}）",
-                            env!("CARGO_PKG_VERSION")
-                        ),
-                        kind: MenuKind::Standard,
-                        enabled: false,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: 0,
-                        label: String::new(),
-                        kind: MenuKind::Separator,
-                        enabled: false,
-                        checked: None,
-                    },
-                    MenuItem {
-                        id: ACTION_QUIT,
-                        label: "退出".to_string(),
-                        kind: MenuKind::Standard,
-                        enabled: true,
-                        checked: None,
-                    },
-                ])
+                .set_menu(tray_menu(
+                    format!(
+                        "v{} · {} 127.0.0.1:{}",
+                        env!("CARGO_PKG_VERSION"),
+                        tray_text(&locale, "running", "运行中", "Running"),
+                        port
+                    ),
+                    autostart_on,
+                    &locale,
+                ))
                 .await;
-            // 托盘图标 Activate = 打开控制台（menu id 也走同通道）
+            crate::logging::info(&format!("tray ready: running on 127.0.0.1:{port}"));
             spawn_action_loop(handle.clone(), tray, action_rx);
         }
         Err(error) => eprintln!("[tray] {error}"),
     }
+}
+
+/// 托盘菜单文案（SESSION_TRAIL_LANG/LC_ALL/LANG → zh/en，与前端 i18n 契约一致）
+fn tray_text(locale: &str, key: &str, zh: &str, en: &str) -> String {
+    let _ = key;
+    if locale.starts_with("zh") { zh.to_string() } else { en.to_string() }
+}
+
+/// 托盘菜单构建（状态行 + 动作项；两处调用去重）
+fn tray_menu(status: String, autostart_on: bool, locale: &str) -> Vec<MenuItem> {
+    let sep = |id: i32| MenuItem {
+        id,
+        label: String::new(),
+        kind: MenuKind::Separator,
+        enabled: false,
+        checked: None,
+    };
+    let item = |id: i32, label: String, enabled: bool, checked: Option<bool>| MenuItem {
+        id,
+        label,
+        kind: MenuKind::Standard,
+        enabled,
+        checked,
+    };
+    vec![
+        item(ACTION_STATUS_ROW, status, false, None),
+        item(
+            ACTION_OPEN_CONSOLE,
+            tray_text(locale, "open", "打开控制台", "Open console"),
+            true,
+            None,
+        ),
+        item(
+            ACTION_REFRESH,
+            tray_text(locale, "refresh", "立即刷新", "Refresh now"),
+            true,
+            None,
+        ),
+        item(
+            ACTION_CHECK_UPDATE,
+            tray_text(locale, "check", "检查更新", "Check updates"),
+            true,
+            None,
+        ),
+        sep(0),
+        item(
+            ACTION_AUTOSTART,
+            tray_text(locale, "autostart", "开机自启", "Launch at login"),
+            true,
+            Some(autostart_on),
+        ),
+        sep(0),
+        item(
+            ACTION_ABOUT,
+            format!(
+                "{} (v{})",
+                tray_text(locale, "about", "关于 session-trail", "About session-trail"),
+                env!("CARGO_PKG_VERSION")
+            ),
+            false,
+            None,
+        ),
+        sep(0),
+        item(ACTION_QUIT, tray_text(locale, "quit", "退出", "Quit"), true, None),
+    ]
 }
 
 fn spawn_action_loop(handle: AppHandle, tray: tray_sni::TrayHandle, action_rx: std::sync::mpsc::Receiver<i32>) {
@@ -318,6 +257,32 @@ fn spawn_action_loop(handle: AppHandle, tray: tray_sni::TrayHandle, action_rx: s
                     ACTION_AUTOSTART => {
                         let enabled = toggle_autostart(&handle);
                         let _ = tauri::async_runtime::block_on(tray.refresh_autostart(enabled));
+                    }
+                    ACTION_CHECK_UPDATE => {
+                        // 真查 GitHub Releases（绕缓存），结果写回托盘状态行。
+                        // 同步执行：与「立即刷新」的 block_on 语义一致，网络超时有界。
+                        let data_dir = handle
+                            .try_state::<Shared>()
+                            .and_then(|shared| shared.runtime.data_dir.clone());
+                        let current = crate::update::current_version();
+                        let latest = data_dir
+                            .as_deref()
+                            .and_then(|dir| crate::update::latest_version(dir, true));
+                        let locale = detect_locale().to_string_lossy().into_owned();
+                        let status = match latest.as_deref() {
+                            Some(v) if crate::update::has_update(&current, Some(v)) => format!(
+                                "v{current} · {}",
+                                tray_text(&locale, "update_found", "发现新版本，请到 Releases 下载", "New version available on Releases")
+                            ),
+                            _ => format!(
+                                "v{current} · {}",
+                                tray_text(&locale, "up_to_date", "已是最新", "Up to date")
+                            ),
+                        };
+                        let autostart_on = autostart_enabled(&handle);
+                        let _ = tauri::async_runtime::block_on(
+                            tray.set_menu(tray_menu(status, autostart_on, &locale)),
+                        );
                     }
                     ACTION_QUIT => {
                         handle.exit(0);

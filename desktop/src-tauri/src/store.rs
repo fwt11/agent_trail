@@ -1284,6 +1284,38 @@ impl Store {
         Ok(counts)
     }
 
+    /// 维护统计（设置页展示）：索引与会话/线程/消息规模
+    pub fn maintenance_stats(&self) -> Result<Value, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        let scalar = |sql: &str| -> i64 {
+            connection
+                .query_row(sql, [], |row| row.get::<_, i64>(0))
+                .unwrap_or(0)
+        };
+        Ok(serde_json::json!({
+            "sessions": scalar("SELECT COUNT(*) FROM sessions"),
+            "content_messages": scalar("SELECT COUNT(*) FROM content_messages"),
+            "threads": scalar("SELECT COUNT(*) FROM chat_threads"),
+            "chat_messages": scalar("SELECT COUNT(*) FROM chat_messages"),
+        }))
+    }
+
+    /// VACUUM 压缩索引库（设置页「清理」按钮）
+    pub fn vacuum(&self) -> Result<(), rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        connection.execute("VACUUM", [])?;
+        Ok(())
+    }
+
+    /// 在线备份索引库到 dest（VACUUM INTO：WAL 一致性安全，dest 须不存在）
+    pub fn backup_to(&self, dest: &Path) -> Result<(), String> {
+        let connection = self.connection.lock().unwrap();
+        connection
+            .execute("VACUUM INTO ?1", [dest.to_string_lossy().into_owned()])
+            .map_err(|error| format!("backup: {error}"))?;
+        Ok(())
+    }
+
     /// store.resolve_approval
     pub fn resolve_approval(
         &self,

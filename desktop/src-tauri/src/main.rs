@@ -18,6 +18,7 @@ mod quota;
 mod runtime;
 mod scanner;
 mod server;
+mod settings;
 mod skills;
 mod store;
 mod tray_sni;

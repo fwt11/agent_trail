@@ -876,3 +876,174 @@ pub async fn update_check(State(state): State<SharedState>) -> Response {
         "has_update": crate::update::has_update(&current, latest.as_deref()),
     }))
 }
+
+// ---- 设置与维护（阶段 2）----
+
+fn dir_size(dir: &std::path::Path) -> u64 {
+    let mut total = 0;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let Ok(metadata) = entry.metadata() else { continue };
+            if metadata.is_dir() {
+                total += dir_size(&entry.path());
+            } else {
+                total += metadata.len();
+            }
+        }
+    }
+    total
+}
+
+fn total_index_bytes(data_dir: &std::path::Path) -> u64 {
+    ["", "-wal", "-shm"]
+        .iter()
+        .map(|suffix| {
+            std::fs::metadata(data_dir.join(format!("index.sqlite{suffix}")))
+                .map(|metadata| metadata.len())
+                .unwrap_or(0)
+        })
+        .sum()
+}
+
+fn resolve_maintain_dir(state: &SharedState, target: &str) -> Option<std::path::PathBuf> {
+    let data_dir = state.runtime.data_dir.clone()?;
+    match target {
+        "data" => Some(data_dir),
+        "uploads" => Some(data_dir.join("chat_uploads")),
+        "backups" => Some(data_dir.join("backups")),
+        "logs" => Some(data_dir.join("desktop.log")),
+        _ => None,
+    }
+}
+
+/// GET /api/settings
+pub async fn settings_get(State(state): State<SharedState>) -> Response {
+    json_response(crate::settings::load(state.runtime.data_dir.as_deref()))
+}
+
+/// PUT /api/settings：白名单保存，返回归一化后的设置
+pub async fn settings_put(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    match crate::settings::save(state.runtime.data_dir.as_deref(), &body) {
+        Ok(value) => json_response(value),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+    }
+}
+
+/// GET /api/maintenance：索引规模统计（设置页展示）
+pub async fn maintenance_stats(State(state): State<SharedState>) -> Response {
+    let data_dir = state.runtime.data_dir.clone();
+    let stats = state
+        .runtime
+        .store
+        .maintenance_stats()
+        .unwrap_or(Value::Null);
+    let (index_bytes, uploads_bytes, backups_bytes) = match &data_dir {
+        Some(dir) => (
+            total_index_bytes(dir),
+            dir_size(&dir.join("chat_uploads")),
+            dir_size(&dir.join("backups")),
+        ),
+        None => (0, 0, 0),
+    };
+    json_response(serde_json::json!({
+        "stats": stats,
+        "index_bytes": index_bytes,
+        "uploads_bytes": uploads_bytes,
+        "backups_bytes": backups_bytes,
+        "data_dir": data_dir.map(|dir| dir.to_string_lossy().into_owned()),
+    }))
+}
+
+/// POST /api/maintenance/vacuum：压缩索引库
+pub async fn maintenance_vacuum(State(state): State<SharedState>) -> Response {
+    match state.runtime.store.vacuum() {
+        Ok(()) => json_response(serde_json::json!({ "status": "ok" })),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/maintenance/backup：在线备份索引库到 <data_dir>/backups/
+pub async fn maintenance_backup(State(state): State<SharedState>) -> Response {
+    let Some(data_dir) = state.runtime.data_dir.clone() else {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "data dir unavailable" })),
+        )
+            .into_response();
+    };
+    let backups = data_dir.join("backups");
+    if let Err(error) = std::fs::create_dir_all(&backups) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error.to_string() })),
+        )
+            .into_response();
+    }
+    let stamp = crate::store::utc_now().replace([':', '-'], "").chars().take(15).collect::<String>();
+    let dest = backups.join(format!("index-{stamp}.sqlite"));
+    match state.runtime.store.backup_to(&dest) {
+        Ok(()) => json_response(serde_json::json!({
+            "status": "ok",
+            "path": dest.to_string_lossy(),
+            "bytes": std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0),
+        })),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response(),
+    }
+}
+
+/// POST /api/open-path：在系统文件管理器打开白名单目录（data/uploads/backups/logs）。
+/// 只接受枚举键，路径在服务端解析，不接受客户端任意路径。
+pub async fn open_path(
+    State(state): State<SharedState>,
+    body: axum::extract::Json<Value>,
+) -> Response {
+    let Some(target) = body.get("target").and_then(Value::as_str) else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid request" }))).into_response();
+    };
+    let Some(dir) = resolve_maintain_dir(&state, target) else {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "unknown target" }))).into_response();
+    };
+    // logs 目标是文件：打开其所在目录
+    let dir = if dir.is_file() {
+        dir.parent().map(|parent| parent.to_path_buf()).unwrap_or(dir)
+    } else {
+        dir
+    };
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error.to_string() })),
+        )
+            .into_response();
+    }
+    let result = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(&dir).spawn()
+    } else if cfg!(target_os = "windows") {
+        std::process::Command::new("explorer").arg(&dir).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(&dir).spawn()
+    };
+    match result {
+        Ok(_) => json_response(serde_json::json!({ "status": "ok", "path": dir.to_string_lossy() })),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error.to_string() })),
+        )
+            .into_response(),
+    }
+}

@@ -831,3 +831,107 @@ pub fn build_overlay(
     });
     (markdown, stats)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::ChatThread;
+    use crate::store::Store;
+
+    fn temp_store() -> (tempfile::TempDir, std::sync::Arc<Store>) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Store::open(&dir.path().join("index.sqlite")).unwrap());
+        (dir, store)
+    }
+
+    fn sample_thread(id: &str, workdir: &str) -> ChatThread {
+        let now = "2026-12-06T00:00:00+00:00";
+        ChatThread {
+            id: id.to_string(),
+            source: "kimi-code".to_string(),
+            title: "测试线程".to_string(),
+            workdir: workdir.to_string(),
+            created_at: now.to_string(),
+            updated_at: now.to_string(),
+            session_ref: None,
+            mode: None,
+            model: None,
+            thinking: None,
+            acp_session_id: None,
+            config: Default::default(),
+            parent_ref: None,
+            overlay_ref: String::new(),
+        }
+    }
+
+    #[test]
+    fn build_handoff_from_thread_includes_conversation_and_transcript() {
+        let (_dir, store) = temp_store();
+        let thread = sample_thread("th-1", "/tmp/proj");
+        store.create_thread(&thread).unwrap();
+        store
+            .append_chat_message(&thread.id, "user", "帮我修一下登录", "2026-12-06T00:00:01+00:00", None, "", None)
+            .unwrap();
+        store
+            .append_chat_message(&thread.id, "assistant", "已定位是 token 过期。", "2026-12-06T00:00:02+00:00", None, "", None)
+            .unwrap();
+
+        let result = build_handoff_from_thread(&store, &thread, "codex");
+        assert!(result.brief.contains("## 对话记录（全部）"));
+        assert!(result.brief.contains("帮我修一下登录"));
+        assert!(result.transcript.contains("token 过期"));
+    }
+
+    #[test]
+    fn handoff_budget_evicts_old_entries_and_caps_size() {
+        let (_dir, store) = temp_store();
+        let thread = sample_thread("th-2", "/tmp/proj");
+        store.create_thread(&thread).unwrap();
+        let long_text = "长消息内容。".repeat(400); // ~2400 字符/条
+        for i in 0..80 {
+            store
+                .append_chat_message(
+                    &thread.id,
+                    "user",
+                    &format!("第 {i} 条：{long_text}"),
+                    &format!("2026-12-06T00:{:02}:00+00:00", i % 60),
+                    None,
+                    "",
+                    None,
+                )
+                .unwrap();
+        }
+        let result = build_handoff_from_thread(&store, &thread, "kimi-code");
+        // 简报受预算钳制（允许截断说明与头部的少量余量）
+        assert!(
+            result.brief.chars().count() <= MAX_BRIEF_CHARS + 2000,
+            "brief 长度 {} 超预算",
+            result.brief.chars().count()
+        );
+        // 全量记录同样受 MAX_TRANSCRIPT_CHARS 钳制
+        assert!(result.transcript.chars().count() <= MAX_TRANSCRIPT_CHARS + 2000);
+        // 最新内容保留（驱逐 oldest-first：末条编号应在场，首条可被驱逐）
+        assert!(result.transcript.contains("第 79 条"));
+    }
+
+    #[test]
+    fn collect_underlay_returns_thread_layer_messages() {
+        let (_dir, store) = temp_store();
+        let thread = sample_thread("th-3", "/tmp/proj");
+        store.create_thread(&thread).unwrap();
+        store
+            .append_chat_message(&thread.id, "user", "底层历史一", "2026-12-06T00:00:01+00:00", None, "", None)
+            .unwrap();
+        store
+            .append_chat_message(&thread.id, "assistant", "底层历史二", "2026-12-06T00:00:02+00:00", None, "", None)
+            .unwrap();
+
+        let adapters: Vec<std::sync::Arc<dyn crate::adapters::Adapter>> =
+            crate::adapters::default_adapters(std::path::Path::new("/nonexistent"));
+        let layers = vec![serde_json::json!({ "kind": "thread", "thread_id": thread.id })];
+        let underlay = collect_underlay(&store, &adapters, &layers, "/tmp/proj");
+        assert_eq!(underlay.len(), 2);
+        assert_eq!(underlay[0]["role"], "user");
+        assert_eq!(underlay[0]["text"], "底层历史一");
+    }
+}

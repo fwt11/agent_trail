@@ -13,6 +13,7 @@ use crate::store::Store;
 use crate::watch::SourceWatcher;
 
 /// watcher 健康时安全网轮询的周期（对齐 cli.py: max(interval, 300s)）
+#[allow(dead_code)] // 被 settings.scan_interval_secs 取代，保留文档价值
 const WATCHER_SAFETY_INTERVAL: Duration = Duration::from_secs(300);
 /// watcher 不可用时的轮询周期
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
@@ -89,6 +90,7 @@ impl Runtime {
         let scanner = self.scanner.clone();
         let indexer = self.indexer.clone();
         let content_enabled = self.content_enabled;
+        let data_dir = self.data_dir.clone();
         let _ = std::thread::Builder::new()
             .name(watcher_name.to_string())
             .spawn(move || {
@@ -97,8 +99,12 @@ impl Runtime {
                     Err(_) => None,
                 };
                 loop {
+                    // 安全网轮询周期可由设置调整（scan_interval_secs，60-3600，默认 300；
+                    // watcher 不可用时的 30s 快轮询不受设置影响）
                     let interval = match &watcher {
-                        Some(_) => WATCHER_SAFETY_INTERVAL,
+                        Some(_) => Duration::from_secs(crate::settings::scan_interval_secs(
+                            data_dir.as_deref(),
+                        )),
                         None => POLL_INTERVAL,
                     };
                     let woken_by_watch = match &watcher {

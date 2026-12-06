@@ -46,7 +46,11 @@ jobs:
           URL=$(grep -o "http://127.0.0.1:[0-9]*/?key=.*" /tmp/desktop-smoke.log | head -1)
           KEY=${URL##*key=}
           curl -sf -H "X-Session-Trail-Key: $KEY" "http://127.0.0.1:17998/api/status" | grep -q '"session_actions":true'
+          curl -sf -H "X-Session-Trail-Key: $KEY" "http://127.0.0.1:17998/api/settings" | grep -q '"scan_interval_secs"'
+          curl -sf -H "X-Session-Trail-Key: $KEY" "http://127.0.0.1:17998/api/maintenance" | grep -q '"index_bytes"'
+          curl -s -X POST -H "X-Session-Trail-Key: $KEY" -H 'Content-Type: application/json' -H "Origin: http://127.0.0.1:17998" -d '{"target":"bogus"}' "http://127.0.0.1:17998/api/open-path" | grep -q 'unknown target'
           test -f "$DATA_DIR/index.sqlite"
+          test -f "$DATA_DIR/desktop.log"
           kill "$PID" 2>/dev/null || true
           rm -rf "$DATA_DIR"
           scripts/parity_check.sh "$BIN"
