@@ -1200,7 +1200,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .skills-table { border: 1px solid var(--line); border-radius: 4px; background: var(--card); overflow-x: auto; width: fit-content; max-width: 100%; }
 .skills-row {
   display: grid;
-  grid-template-columns: minmax(220px, 360px) var(--skill-agent-cols, repeat(6, minmax(88px, 120px))) 88px;
+  grid-template-columns: minmax(220px, 280px) var(--skill-agent-cols, repeat(6, minmax(88px, 110px))) 72px;
   align-items: center;
   border-bottom: 1px solid var(--line);
 }
@@ -1487,8 +1487,9 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 
 .skills-content {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
-  gap: 20px;
+  /* 左栏贴合表格实际宽度（fit-content），详情面板拿走全部剩余空间 */
+  grid-template-columns: fit-content(100%) minmax(420px, 1fr);
+  gap: 28px;
   align-items: start;
 }
 .skills-matrix { min-width: 0; }

@@ -336,7 +336,7 @@ async function loadSkills() {
   table.replaceChildren();
   table.style.setProperty(
     "--skill-agent-cols",
-    `repeat(${Math.max(result.agents.length, 1)}, minmax(96px, 120px))`,
+    `repeat(${Math.max(result.agents.length, 1)}, minmax(96px, 110px))`,
   );
   const header = element("div", "skills-row skills-head");
   header.append(element("span", "skills-cell skill-name", t("skills.skill")));
@@ -472,7 +472,7 @@ function renderSkillsTable(skills, agents) {
   const table = document.getElementById("skills-table");
   table.style.setProperty(
     "--skill-agent-cols",
-    `repeat(${Math.max(agents.length, 1)}, minmax(96px, 120px))`,
+    `repeat(${Math.max(agents.length, 1)}, minmax(96px, 110px))`,
   );
   const rows = skills.map((skill) => buildSkillRow(skill, agents, (updated) => renderSkillsTable(updated.skills, agents)));
   const head = table.querySelector(".skills-head");
