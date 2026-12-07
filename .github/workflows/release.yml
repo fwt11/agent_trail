@@ -47,6 +47,9 @@ jobs:
           workspaces: desktop/src-tauri
       - name: Install tauri-cli
         run: cargo install tauri-cli --locked
+      - name: Cargo build (build.rs syncs ui/ frontend into the crate)
+        working-directory: desktop/src-tauri
+        run: cargo build --release
       - name: Build NSIS installer
         working-directory: desktop/src-tauri
         run: cargo tauri build --bundles nsis
