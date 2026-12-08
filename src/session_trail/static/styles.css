@@ -511,7 +511,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .thread-meta.has-approval { color: var(--rust); font-weight: 700; }
 .thread-empty { margin: 12px 0 0; color: var(--muted); font-size: 12px; }
 .chat-area { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
-.chat-area .chat-approvals, .chat-area .composer { flex: none; }
+.chat-area .composer { flex: none; }
 .chat-header {
   flex: none;
   padding: 12px 24px;
@@ -947,19 +947,32 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .chat-step-icon.status-failed { color: var(--rust-dark); }
 .chat-step-icon.status-in_progress { color: #ad8542; }
 .chat-step-title { overflow: hidden; flex: 1; text-overflow: ellipsis; white-space: nowrap; }
-.chat-approvals { display: grid; gap: 8px; width: min(820px, calc(100% - 48px)); margin: 0 auto 10px; padding: 0; }
+/* 审批卡放输入框上方（composer 内）：页面顶部看不见，用户错过审批导致回合被超时杀 */
+.chat-approvals { display: grid; gap: 8px; width: 100%; margin: 0; padding: 0; }
 .chat-approvals:empty { display: none; }
 .chat-approval {
   max-width: 100%;
   padding: 12px 14px;
-  border: 1px solid #d8b26a;
-  border-left: 4px solid #ad8542;
+  border: 1px solid var(--notice-line);
+  border-left: 4px solid var(--notice-line);
   border-radius: 4px;
-  background: #f7eed9;
+  background: var(--notice-bg);
 }
-.chat-approval-head { color: #5c451f; font-size: 13px; font-weight: 650; margin-bottom: 10px; overflow-wrap: anywhere; }
+.chat-approval-head { color: var(--notice-text); font-size: 13px; font-weight: 650; margin-bottom: 10px; overflow-wrap: anywhere; }
 .chat-approval-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .chat-approval-button { min-height: 34px; padding: 6px 14px; font-size: 12px; }
+/* 系统提示行（审批超时自动拒绝 / 流式停滞提示）：轻量不抢视线 */
+.chat-system-note {
+  max-width: 100%;
+  margin: 4px auto;
+  padding: 8px 12px;
+  border-left: 3px solid var(--notice-line);
+  border-radius: 6px;
+  color: var(--notice-text);
+  background: var(--notice-bg);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .chat-config {
   display: flex;
   gap: 12px;
@@ -1430,7 +1443,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .session-group-new { display: flex; gap: 8px; margin-top: 10px; }
 .session-group-new input { flex: 1; }
 
-/* ---- 对话侧栏：线程搜索 / 条目动作（⋯）/ 行内改名 ---- */
+/* ---- 对话侧栏：线程搜索 / 右键菜单 / 行内改名 ---- */
 
 .chat-thread-search { padding: 0 4px 10px; }
 .chat-thread-search input {
@@ -1441,25 +1454,14 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .chat-thread-search input:focus { outline: none; border-color: var(--hover-line); }
 
 .thread-item { position: relative; cursor: pointer; }
-.thread-item:hover .thread-more,
-.thread-more:focus-visible { opacity: 1; }
-.thread-more {
-  position: absolute; top: 6px; right: 6px; z-index: 5;
-  width: 22px; height: 22px; padding: 0;
-  border: 1px solid var(--line); border-radius: 6px;
-  background: var(--white); color: var(--muted);
-  font-size: 13px; line-height: 1; cursor: pointer;
-  opacity: 0; transition: opacity .15s, border-color .15s, color .15s;
-}
-.thread-more:hover { border-color: var(--hover-line); color: var(--ink); }
-.thread-action-menu {
-  position: absolute; top: 28px; right: 6px; z-index: 45;
+.thread-context-menu {
+  position: fixed; z-index: 60;
   min-width: 130px; padding: 6px;
   background: var(--white); border: 1px solid var(--line); border-radius: 10px;
   box-shadow: 0 10px 34px rgba(23, 38, 33, .16);
   display: grid; gap: 2px;
 }
-.thread-action-menu .session-action-item:last-child { color: var(--rust); }
+.thread-context-menu .session-action-item:last-child { color: var(--rust); }
 .thread-rename-input {
   width: 100%; padding: 3px 6px;
   border: 1px solid var(--line); border-radius: 6px;

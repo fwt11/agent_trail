@@ -616,7 +616,7 @@ async function loadStatus() {
   };
   loadGroups();
   loadHiddenSessions().catch(() => {});
-  loadHiddenThreads().catch(() => {});
+  loadArchivedThreads().catch(() => {});
   const versionBadge = document.getElementById("brand-version");
   if (versionBadge && status.version) {
     versionBadge.textContent = `v${status.version}`;
@@ -719,25 +719,44 @@ function attachSessionActions(container, session) {
   container.append(more, menu);
 }
 
-async function hideThread(thread) {
+// 归档 = 软隐藏（chat_threads.hidden=1）：从线程列表消失，可在侧栏「已归档」分组找回
+async function archiveThread(thread) {
   try {
     await api("/api/chat/threads/hide", {
       method: "POST",
       body: JSON.stringify({ thread_id: thread.id, hidden: true }),
     });
-    showToast(t("toast.thread_hidden"));
+    showToast(t("toast.thread_archived"));
     if (chatState.activeThreadId === thread.id) setChatMode("start");
-    loadChatThreads();
-    loadHiddenThreads();
+    await Promise.all([loadChatThreads(), loadArchivedThreads()]);
   } catch (error) {
-    showToast(t("toast.thread_hide_failed"));
+    showToast(t("toast.thread_archive_failed"));
   }
 }
 
-// 侧栏「已隐藏对话」：列出隐藏线程并支持一键恢复（thread_actions 能力）
-async function loadHiddenThreads() {
-  const panel = document.getElementById("thread-hidden-panel");
-  if (!panel || !state.workbench.thread_actions) return;
+async function deleteThread(thread) {
+  if (!(await confirmDialog(t("chat.thread_delete_confirm", { title: thread.title || t("chat.title") })))) return;
+  try {
+    await api("/api/chat/threads/delete", {
+      method: "POST",
+      body: JSON.stringify({ thread_id: thread.id }),
+    });
+    showToast(t("toast.thread_deleted"));
+    if (chatState.activeThreadId === thread.id) setChatMode("start");
+    await Promise.all([loadChatThreads(), loadArchivedThreads()]);
+  } catch (error) {
+    showToast(t("toast.thread_delete_failed"));
+  }
+}
+
+// 侧栏「已归档」分组：列出归档线程并支持取消归档（thread_actions 能力）
+async function loadArchivedThreads() {
+  const panel = document.getElementById("thread-archive-panel");
+  if (!panel) return;
+  if (!state.workbench.thread_actions) {
+    panel.hidden = true;
+    return;
+  }
   let result = { threads: [] };
   try {
     result = await api("/api/chat/threads?hidden=true");
@@ -745,10 +764,11 @@ async function loadHiddenThreads() {
     return;
   }
   const threads = result.threads || [];
-  document.getElementById("thread-hidden-count").textContent =
+  panel.hidden = false;
+  document.getElementById("thread-archive-count").textContent =
     threads.length ? String(threads.length) : "";
-  const empty = document.getElementById("thread-hidden-empty");
-  const list = document.getElementById("thread-hidden-list");
+  const empty = document.getElementById("thread-archive-empty");
+  const list = document.getElementById("thread-archive-list");
   list.replaceChildren();
   empty.hidden = threads.length !== 0;
   for (const thread of threads) {
@@ -761,7 +781,7 @@ async function loadHiddenThreads() {
       element("span", "hidden-meta", `${sourceLabel(thread.source)} · ${formatTime(thread.updated_at)}`),
     );
     main.addEventListener("click", () => selectThread(thread.id).catch(() => {}));
-    const restore = element("button", "text-button hidden-restore", t("chat.thread_restore"));
+    const restore = element("button", "text-button hidden-restore", t("chat.thread_unarchive"));
     restore.type = "button";
     restore.addEventListener("click", async () => {
       restore.disabled = true;
@@ -770,11 +790,11 @@ async function loadHiddenThreads() {
           method: "POST",
           body: JSON.stringify({ thread_id: thread.id, hidden: false }),
         });
-        showToast(t("toast.thread_restored"));
-        await Promise.all([loadChatThreads(), loadHiddenThreads()]);
+        showToast(t("toast.thread_unarchived"));
+        await Promise.all([loadChatThreads(), loadArchivedThreads()]);
       } catch (error) {
         restore.disabled = false;
-        showToast(t("toast.thread_restore_failed"));
+        showToast(t("toast.thread_unarchive_failed"));
       }
     });
     row.append(main, restore);
@@ -1828,75 +1848,66 @@ function renderThreadList() {
         selectThread(thread.id).catch(() => {});
       }
     });
-    attachThreadActions(item, thread, titleEl);
+    attachThreadContextMenu(item, thread, titleEl);
     list.append(item);
   }
 }
 
-// 线程条目动作（⋯）：重命名（行内）/ 删除。仅 thread_actions 能力开启时渲染
-function attachThreadActions(item, thread, titleEl) {
+// 线程条目右键菜单：重命名 / 归档 / 导出 / 删除。仅 thread_actions 能力开启时启用
+// （Rust 后端专属能力；Python 版无这些端点，前端自动退化为无菜单）
+function attachThreadContextMenu(item, thread, titleEl) {
   if (!state.workbench.thread_actions) return;
-  const more = element("button", "thread-more");
-  more.type = "button";
-  more.textContent = "⋯";
-  more.title = t("chat.thread_actions");
-  more.setAttribute("aria-label", t("chat.thread_actions"));
-  more.addEventListener("click", (event) => {
+  const entries = () => [
+    { label: t("chat.thread_rename"), run: () => renameThreadInline(item, thread, titleEl) },
+    { label: t("chat.thread_archive"), run: () => archiveThread(thread) },
+    { label: t("export.thread_item"), run: () => exportThread(thread) },
+    { label: t("chat.thread_delete"), run: () => deleteThread(thread) },
+  ];
+  item.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
     event.stopPropagation();
-    const menu = item.querySelector(".thread-action-menu");
-    if (!menu) return;
-    const wasHidden = menu.hidden;
-    for (const other of document.querySelectorAll(".thread-action-menu")) other.hidden = true;
-    menu.hidden = !wasHidden;
-    more.setAttribute("aria-expanded", String(!menu.hidden));
+    openThreadMenu(event.clientX, event.clientY, entries());
   });
-  const menu = element("div", "thread-action-menu");
-  menu.setAttribute("role", "menu");
-  menu.hidden = true;
-  const renameButton = element("button", "session-action-item", t("chat.thread_rename"));
-  renameButton.type = "button";
-  renameButton.addEventListener("click", (event) => {
-    event.stopPropagation();
-    menu.hidden = true;
-    renameThreadInline(item, thread, titleEl);
+  // 键盘可达：焦点在条目上按 ContextMenu 键 / Shift+F10 等效于右键
+  item.addEventListener("keydown", (event) => {
+    if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return;
+    event.preventDefault();
+    const rect = item.getBoundingClientRect();
+    openThreadMenu(rect.left + 24, rect.top + rect.height / 2, entries());
   });
-  const hideButton = element("button", "session-action-item", t("chat.thread_hide"));
-  hideButton.type = "button";
-  hideButton.addEventListener("click", (event) => {
-    event.stopPropagation();
-    menu.hidden = true;
-    hideThread(thread);
-  });
-  const deleteButton = element("button", "session-action-item", t("chat.thread_delete"));
-  deleteButton.type = "button";
-  deleteButton.addEventListener("click", async (event) => {
-    event.stopPropagation();
-    menu.hidden = true;
-    if (!(await confirmDialog(t("chat.thread_delete_confirm", { title: thread.title || t("chat.title") })))) return;
-    try {
-      await api("/api/chat/threads/delete", {
-        method: "POST",
-        body: JSON.stringify({ thread_id: thread.id }),
-      });
-      showToast(t("toast.thread_deleted"));
-      if (chatState.activeThreadId === thread.id) setChatMode("start");
-      loadChatThreads();
-    } catch (error) {
-      showToast(t("toast.thread_delete_failed"));
-    }
-  });
-  // 导出对话（阶段 2）：按需拉取整线程并下载 Markdown
-  const exportButton = element("button", "session-action-item", t("export.thread_item"));
-  exportButton.type = "button";
-  exportButton.addEventListener("click", async (event) => {
-    event.stopPropagation();
-    menu.hidden = true;
-    exportButton.disabled = true;
-    await exportThread(thread);
-    exportButton.disabled = false;
-  });
-  menu.append(renameButton, hideButton, exportButton, deleteButton);
-  item.append(more, menu);
+}
+
+// 全局唯一的右键菜单浮层（挂在 body 上，避免被侧栏 overflow 裁掉）
+let threadMenu = null;
+function closeThreadMenu() {
+  if (threadMenu) threadMenu.hidden = true;
+}
+function openThreadMenu(x, y, entries) {
+  if (!threadMenu) {
+    threadMenu = element("div", "thread-context-menu");
+    threadMenu.setAttribute("role", "menu");
+    threadMenu.hidden = true;
+    document.body.append(threadMenu);
+  }
+  threadMenu.replaceChildren();
+  for (const entry of entries) {
+    const button = element("button", "session-action-item", entry.label);
+    button.type = "button";
+    button.setAttribute("role", "menuitem");
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      closeThreadMenu();
+      entry.run();
+    });
+    threadMenu.append(button);
+  }
+  threadMenu.hidden = false;
+  // 贴边翻转：超出视口时向内收
+  const rect = threadMenu.getBoundingClientRect();
+  const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+  threadMenu.style.left = `${left}px`;
+  threadMenu.style.top = `${top}px`;
 }
 
 function renameThreadInline(item, thread, titleEl) {
@@ -1987,6 +1998,9 @@ async function selectThread(threadId) {
   chatState.thoughtNode = null;
   chatState.stepsNode = null;
   document.getElementById("chat-approvals").replaceChildren();
+  // 打开线程即轮询审批（此前只在发消息时启动——挂着审批的线程重开后
+  // 卡片永远不出现，正是 2026-12-08 事故里用户看不见审批的洞之一）
+  startApprovalPolling(threadId);
   // 会话视图：底层历史(只读)与本线程消息按时间归并混排；
   // 同时刻底层在前，无时间戳的底层视为最早。
   const underlay = Array.isArray(result.underlay) ? result.underlay : [];
@@ -2775,8 +2789,24 @@ function normalizeMessageBlocks(item) {
   return blocks;
 }
 
+// 与后端 _record_block 同构：系统事件（审批超时/流停滞提示）落为独立块
+function systemNoteText(blk) {
+  if (blk && blk.code) {
+    const key = `chat.system.${blk.code}`;
+    const translated = t(key, blk.code === "stream_stall"
+      ? { n: String(blk.n || "") }
+      : { title: blk.title || "" });
+    if (translated !== key) return translated;
+  }
+  return (blk && blk.text) || "";
+}
+
 // 与后端 _TurnBase._record_block 同构：按时间顺序累加思考/工具/正文块
 function appendStreamBlock(blocks, event) {
+  if (event.type === "system") {
+    blocks.push({ type: "system", code: event.code || null, title: event.title || null, n: event.n || null, text: event.text || "" });
+    return;
+  }
   if (event.type === "thought" && event.text) {
     const last = blocks[blocks.length - 1];
     if (last && last.type === "thought") last.text += event.text;
@@ -2823,6 +2853,8 @@ function groupChronologicalBlocks(blocks) {
     if (blk.type === "text") {
       if (!blk.text) continue;
       groups.push({ kind: "text", text: blk.text });
+    } else if (blk.type === "system") {
+      groups.push({ kind: "system", blk });
     } else if (blk.type === "thought" || blk.type === "tool") {
       if (blk.type === "thought" && !blk.text) continue;
       const last = groups[groups.length - 1];
@@ -2888,6 +2920,9 @@ function patchProcessBody(body, items) {
 }
 
 function buildGroupNode(group, index, running) {
+  if (group.kind === "system") {
+    return buildSystemNoteNode(group.blk, index);
+  }
   if (group.kind === "process") {
     const details = document.createElement("details");
     details.className = "chat-process";
@@ -2907,6 +2942,13 @@ function buildGroupNode(group, index, running) {
   md.dataset.raw = group.text;
   md.innerHTML = markdownToHtml(group.text);
   return md;
+}
+
+function buildSystemNoteNode(blk, index) {
+  const note = element("div", "chat-system-note", systemNoteText(blk));
+  note.dataset.groupKind = "system";
+  note.dataset.groupIdx = String(index);
+  return note;
 }
 
 function renderBlocksInto(blocksHost, blocks, { streaming = false } = {}) {
@@ -2938,6 +2980,9 @@ function renderBlocksInto(blocksHost, blocks, { streaming = false } = {}) {
           existing.dataset.raw = group.text;
           existing.innerHTML = markdownToHtml(group.text);
         }
+      } else if (group.kind === "system") {
+        const next = systemNoteText(group.blk);
+        if (existing.textContent !== next) existing.textContent = next;
       }
     } else {
       const node = buildGroupNode(group, index, running);
@@ -2973,6 +3018,23 @@ function handleChatEvent(threadId, event) {
   if (event.type === "title" && event.text) {
     if (displayed) document.getElementById("chat-title").textContent = event.text;
     loadChatThreads().catch(() => {});
+    return;
+  }
+  if (event.type === "system") {
+    appendStreamBlock(stream.blocks, event);
+    if (!displayed) {
+      showToast(systemNoteText(event));
+      return;
+    }
+    const bubble = container.querySelector(".chat-msg.is-streaming:last-of-type");
+    if (bubble) {
+      const blocksHost = bubble.querySelector(".chat-msg-blocks");
+      if (blocksHost) renderBlocksInto(blocksHost, stream.blocks, { streaming: true });
+    } else {
+      const note = element("div", "chat-system-note", systemNoteText(event));
+      container.append(note);
+    }
+    if (chatNearBottom()) container.scrollTop = container.scrollHeight;
     return;
   }
   if (event.type === "thought" || event.type === "tool" || event.type === "text") {
@@ -3544,14 +3606,18 @@ function bindControls() {
   // Esc 关闭打开中的动作菜单（并复位 aria-expanded）
   document.addEventListener("keydown", (event) => {
     if (event.key !== "Escape") return;
-    const open = document.querySelectorAll(
-      ".session-action-menu:not([hidden]), .thread-action-menu:not([hidden])");
+    const open = document.querySelectorAll(".session-action-menu:not([hidden])");
+    closeThreadMenu();
     if (!open.length) return;
     for (const menu of open) menu.hidden = true;
     for (const button of document.querySelectorAll('[aria-haspopup="menu"]')) {
       button.setAttribute("aria-expanded", "false");
     }
   });
+  document.addEventListener("click", () => closeThreadMenu());
+  document.addEventListener("contextmenu", () => closeThreadMenu());
+  window.addEventListener("resize", () => closeThreadMenu());
+  document.addEventListener("scroll", () => closeThreadMenu(), true);
   document.addEventListener("click", (event) => {
     for (const menu of document.querySelectorAll(".config-chip-menu, .agent-switch-menu")) {
       if (menu.hidden) continue;
@@ -3561,11 +3627,6 @@ function bindControls() {
     for (const menu of document.querySelectorAll(".session-action-menu")) {
       if (menu.hidden) continue;
       const host = menu.closest(".session-card, .session-child-wrap");
-      if (!host || !host.contains(event.target)) menu.hidden = true;
-    }
-    for (const menu of document.querySelectorAll(".thread-action-menu")) {
-      if (menu.hidden) continue;
-      const host = menu.closest(".thread-item");
       if (!host || !host.contains(event.target)) menu.hidden = true;
     }
   });
@@ -3621,10 +3682,10 @@ function bindControls() {
       if (hiddenPanel.open) loadHiddenSessions().catch(() => {});
     });
   }
-  const threadHiddenPanel = document.getElementById("thread-hidden-panel");
-  if (threadHiddenPanel) {
-    threadHiddenPanel.addEventListener("toggle", () => {
-      if (threadHiddenPanel.open) loadHiddenThreads().catch(() => {});
+  const threadArchivePanel = document.getElementById("thread-archive-panel");
+  if (threadArchivePanel) {
+    threadArchivePanel.addEventListener("toggle", () => {
+      if (threadArchivePanel.open) loadArchivedThreads().catch(() => {});
     });
   }
   document.getElementById("segment-toggle").addEventListener("change", (event) => {

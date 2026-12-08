@@ -1264,6 +1264,40 @@ impl Store {
         rows.collect()
     }
 
+    /// 线程审批历史（含已决议/超时行）：审批溯源与「为什么自己停了」类问题的
+    /// 自助排查数据源（2026-12-08 复盘即靠 chat_approvals 表实锤超时杀回合）。
+    /// 生产路径暂未接线（e2e 在用）；未来的审批历史页/导出直接取此查询。
+    #[allow(dead_code)]
+    pub fn list_thread_approvals(
+        &self,
+        thread_id: &str,
+        limit: i64,
+    ) -> Result<Vec<Value>, rusqlite::Error> {
+        let connection = self.connection.lock().unwrap();
+        let mut statement = connection.prepare(
+            "SELECT id, title, kind, status, option_id, created_at, decided_at \
+             FROM chat_approvals WHERE thread_id=? ORDER BY created_at DESC LIMIT ?",
+        )?;
+        let rows = statement.query_map(
+            params_from_iter([
+                SqlValue::from(thread_id.to_string()),
+                SqlValue::from(limit),
+            ]),
+            |row| {
+                Ok(serde_json::json!({
+                    "id": row.get::<_, String>(0)?,
+                    "title": row.get::<_, String>(1)?,
+                    "kind": row.get::<_, Option<String>>(2)?,
+                    "status": row.get::<_, String>(3)?,
+                    "option_id": row.get::<_, Option<String>>(4)?,
+                    "created_at": row.get::<_, String>(5)?,
+                    "decided_at": row.get::<_, Option<String>>(6)?,
+                }))
+            },
+        )?;
+        rows.collect()
+    }
+
     /// 每线程待审批计数（侧栏红点用）；无线程挂起审批时返回空表
     pub fn pending_approval_counts(
         &self,

@@ -161,10 +161,10 @@
         <div id="thread-list" class="thread-list"></div>
         <p id="threads-empty" class="thread-empty" data-i18n="chat.threads_empty">还没有对话。选一个 Agent 开始。</p>
       </section>
-      <details id="thread-hidden-panel" class="hidden-panel" hidden>
-        <summary><span data-i18n="chat.hidden_threads">已隐藏对话</span><span id="thread-hidden-count" class="hidden-count"></span></summary>
-        <p id="thread-hidden-empty" class="filter-note" data-i18n="chat.thread_hidden_empty">没有隐藏的对话。</p>
-        <div id="thread-hidden-list" class="hidden-list"></div>
+      <details id="thread-archive-panel" class="hidden-panel" hidden>
+        <summary><span data-i18n="chat.archived_threads">已归档</span><span id="thread-archive-count" class="hidden-count"></span></summary>
+        <p id="thread-archive-empty" class="filter-note" data-i18n="chat.thread_archived_empty">还没有归档的对话。</p>
+        <div id="thread-archive-list" class="hidden-list"></div>
       </details>
     </aside>
     <section class="chat-area is-start" aria-labelledby="chat-title" id="chat-area">
@@ -186,9 +186,9 @@
         <div id="agent-pills" class="agent-pills" role="group" aria-label="选择 Agent" data-i18n-attr="aria-label:chat.agent"></div>
         <p class="start-hint" data-i18n="chat.start_hint">消息流经本机，不经过任何服务器；线程会自动保存。</p>
       </div>
-      <div id="chat-approvals" class="chat-approvals"></div>
       <div id="chat-messages" class="chat-messages" aria-live="polite" hidden></div>
       <footer class="composer">
+        <div id="chat-approvals" class="chat-approvals"></div>
         <div id="chat-attach-list" class="chat-attach-list" hidden></div>
         <textarea id="chat-input" rows="3" placeholder="…" data-i18n-attr="placeholder:chat.input_placeholder" maxlength="60000"></textarea>
         <div class="composer-actions">

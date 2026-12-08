@@ -12,6 +12,7 @@ mod handoff;
 mod launcher;
 mod logging;
 mod models;
+mod notify;
 mod pathenv;
 mod project_memory;
 mod quota;

@@ -60,6 +60,16 @@ impl Runtime {
             memory_enabled,
             true,
         ));
+        // 审批待处理 → 桌面通知（侧栏徽标太隐蔽，2026-12-08 教训）
+        if let Some(chat) = chat.as_ref() {
+            chat.set_approval_notify_hook(std::sync::Arc::new(|thread_title, approval_title| {
+                let thread_title = thread_title.to_string();
+                let approval_title = approval_title.to_string();
+                tokio::spawn(async move {
+                    let _ = crate::notify::send_approval(&thread_title, &approval_title).await;
+                });
+            }));
+        }
         let runtime = Runtime {
             store,
             scanner,

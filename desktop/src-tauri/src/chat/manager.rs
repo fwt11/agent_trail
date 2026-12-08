@@ -48,12 +48,22 @@ pub const TASK_RETENTION_MAX: usize = 64;
 pub const ACP_IDLE_SECONDS: f64 = 600.0;
 pub const ACP_REAP_INTERVAL: f64 = 60.0;
 pub const APPROVAL_TIMEOUT_SECONDS: f64 = 300.0;
+/// 内容流停滞巡检：回合进行中连续 N 秒无 session/update 即告警（日志）/提示（对话流）。
+/// 权限请求、心跳等控制活动不算内容进展——2026-12-08 codebuddy 把更新攒着等权限
+/// 解决才冲刷，断流 7 分钟而看门狗零告警（update_tick 被审批请求续期掩盖）。
+pub const STALL_SWEEP_INTERVAL: u64 = 15;
+pub const CONTENT_STALL_WARN_SECS: u64 = 60;
+pub const CONTENT_STALL_HINT_SECS: u64 = 120;
 /// 长会话治理：单线程消息超过该数量后打 compaction 触发点标记
 pub const HISTORY_COMPACTION_THRESHOLD: usize = 200;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct ChatError(pub String);
+
+/// 审批待处理桌面通知钩子：(线程标题, 审批标题)。
+/// runtime 装配真实桌面通知；测试注入记录桩（无 OS 依赖）。
+pub type NotifyHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// 一个聊天回合的共享事件流：按游标重放，不消费元素（SSE 断线重连安全）。
 pub struct Turn {
@@ -105,10 +115,22 @@ impl Turn {
         self.cancel.store(true, Ordering::SeqCst);
     }
 
-    /// _record_block：按时间顺序记录 thought / tool（按 toolCallId 原地更新）/ text
+    /// _record_block：按时间顺序记录 thought / tool（按 toolCallId 原地更新）/ text / system
     fn record_block(&self, event: &Value) {
         let kind = event.get("type").and_then(Value::as_str);
         match kind {
+            Some("system") => {
+                let text = event.get("text").and_then(Value::as_str).unwrap_or("");
+                if text.is_empty() {
+                    return;
+                }
+                self.blocks.lock().unwrap().push(json!({
+                    "type": "system",
+                    "code": event.get("code").cloned().unwrap_or(Value::Null),
+                    "title": event.get("title").cloned().unwrap_or(Value::Null),
+                    "text": text,
+                }));
+            }
             Some("thought") => {
                 let chunk = event.get("text").and_then(Value::as_str).unwrap_or("");
                 if chunk.is_empty() {
@@ -466,6 +488,14 @@ pub struct ChatManager {
     /// 起始页选中 agent 即预建的 ACP 会话（cwd=home）
     pending_sessions: Mutex<HashMap<String, PendingSession>>,
     prefetching: Mutex<HashSet<String>>,
+    /// 审批等待上限（默认 APPROVAL_TIMEOUT_SECONDS；测试注入短值）
+    approval_timeout: Mutex<Duration>,
+    /// 审批待处理桌面通知钩子（runtime 装配真实通知；测试注入记录桩）
+    approval_notify: Mutex<Option<NotifyHook>>,
+    /// 内容流停滞巡检状态：thread → (上次 content_tick, 上次变化时刻, 已告警档位)
+    stall_state: Mutex<HashMap<String, (u64, Instant, u8)>>,
+    /// 无活动回合时被丢弃的 session/update 计数（排障留痕，此前是裸 return 静默丢）
+    dropped_updates: Mutex<HashMap<String, u64>>,
 }
 
 impl ChatManager {
@@ -505,13 +535,17 @@ impl ChatManager {
             config_cache_path,
             pending_sessions: Mutex::new(HashMap::new()),
             prefetching: Mutex::new(HashSet::new()),
+            approval_timeout: Mutex::new(Duration::from_secs_f64(APPROVAL_TIMEOUT_SECONDS)),
+            approval_notify: Mutex::new(None),
+            stall_state: Mutex::new(HashMap::new()),
+            dropped_updates: Mutex::new(HashMap::new()),
         });
         *manager.self_weak.lock().unwrap() = Arc::downgrade(&manager);
         manager.load_config_cache();
         manager
     }
 
-    /// 启动空闲回收循环 + 配置预取（必须在 tokio runtime 上下文内调用一次）。
+    /// 启动空闲回收循环 + 内容停滞巡检 + 配置预取（必须在 tokio runtime 上下文内调用一次）。
     pub fn start_background(&self) {
         {
             let manager = self.arc();
@@ -522,7 +556,63 @@ impl ChatManager {
                 }
             });
         }
+        {
+            let manager = self.arc();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs(STALL_SWEEP_INTERVAL)).await;
+                    manager.sweep_stream_stalls();
+                }
+            });
+        }
         self.prefetch_all_configs();
+    }
+
+    /// 内容停滞巡检（每 STALL_SWEEP_INTERVAL 秒）：对每个「有 ACP 客户端且回合进行中」
+    /// 的线程比较 content_tick。60s 无内容更新 → desktop.log 告警；120s → 对话流内
+    /// 系统提示。控制活动（审批/心跳）不计入——那是这次断流不可见的根因。
+    fn sweep_stream_stalls(&self) {
+        let clients = self.acp_clients.lock().unwrap().clone();
+        let mut state = self.stall_state.lock().unwrap();
+        let mut live_threads: HashSet<String> = HashSet::new();
+        for (thread_id, (client, _since)) in &clients {
+            let Some(turn) = self.active_turn_for(thread_id) else {
+                continue;
+            };
+            if turn.is_finished() {
+                continue;
+            }
+            live_threads.insert(thread_id.clone());
+            let tick = client.content_tick();
+            let entry = state
+                .entry(thread_id.clone())
+                .or_insert((tick, Instant::now(), 0));
+            if entry.0 != tick {
+                *entry = (tick, Instant::now(), 0);
+                continue;
+            }
+            let quiet_secs = entry.1.elapsed().as_secs();
+            if quiet_secs >= CONTENT_STALL_HINT_SECS && entry.2 < 2 {
+                entry.2 = 2;
+                crate::logging::warn(&format!(
+                    "chat stream stall: thread={thread_id} no session/update for {quiet_secs}s \
+                     (turn alive; agent-side buffering suspected)"
+                ));
+                turn.emit(json!({
+                    "type": "system",
+                    "code": "stream_stall",
+                    "n": quiet_secs,
+                    "text": format!("已 {quiet_secs} 秒无流式更新，agent 可能仍在后台执行长任务。"),
+                }));
+            } else if quiet_secs >= CONTENT_STALL_WARN_SECS && entry.2 < 1 {
+                entry.2 = 1;
+                crate::logging::warn(&format!(
+                    "chat stream stall warning: thread={thread_id} no session/update for {quiet_secs}s"
+                ));
+            }
+        }
+        // 已无进行中回合的线程清状态（下次新回合从零计时）
+        state.retain(|thread_id, _| live_threads.contains(thread_id));
     }
 
     fn arc(&self) -> Arc<ChatManager> {
@@ -978,6 +1068,17 @@ impl ChatManager {
         let thread_cloned = thread.clone();
         let backend_cloned = backend.clone();
         let acp_command = backend.resolve_acp_command();
+        // 回合级日志（0.2.10 欠账）：2026-12-08 断流排查翻了一小时 sqlite + agent
+        // 日志才还原现场——desktop.log 有回合事件后这类问题五分钟定位
+        crate::logging::info(&format!(
+            "chat turn start: task={} thread={} source={} prompt_chars={} attachments={} acp={}",
+            turn.task_id,
+            thread_id,
+            thread.source,
+            prompt.chars().count(),
+            prompt_attachments.len(),
+            acp_command.is_some(),
+        ));
         tokio::spawn(async move {
             if let Some(acp_command) = acp_command {
                 run_acp_turn(
@@ -1019,6 +1120,9 @@ impl ChatManager {
         }
         turn.request_cancel();
         let thread_id = turn.thread_id.lock().unwrap().clone();
+        crate::logging::info(&format!(
+            "chat turn cancel (user/stop): task={task_id} thread={thread_id}"
+        ));
         self.cancel_thread_approvals(Some(&thread_id));
         if let Some(client) = self.acp_client(&thread_id) {
             tokio::spawn(async move {
@@ -1531,6 +1635,17 @@ impl ChatManager {
         });
     }
 
+    /// 装配审批桌面通知钩子（runtime 启动时调用一次）
+    pub fn set_approval_notify_hook(&self, hook: NotifyHook) {
+        *self.approval_notify.lock().unwrap() = Some(hook);
+    }
+
+    /// 调短审批等待上限（测试专用：300s 的真值在 e2e 里等不起）
+    #[cfg(test)]
+    pub fn set_approval_timeout_for_test(&self, secs: u64) {
+        *self.approval_timeout.lock().unwrap() = Duration::from_secs(secs);
+    }
+
     pub fn touch_acp(&self, thread_id: &str) {
         let mut clients = self.acp_clients.lock().unwrap();
         if let Some(entry) = clients.get_mut(thread_id) {
@@ -1636,6 +1751,16 @@ impl ChatManager {
         eprintln!("[dbg update] thread={} kind={:?}", thread_id, update.get("sessionUpdate"));
         self.touch_acp(thread_id);
         let Some(turn) = self.active_turn_for(thread_id) else {
+            // 无活动回合时更新无处附着。此前是裸 return 静默丢内容——2026-12-08
+            // 断流排查时无从区分「agent 没发」还是「我们没接」，这里至少计数留痕
+            let mut drops = self.dropped_updates.lock().unwrap();
+            let count = drops.entry(thread_id.to_string()).or_insert(0);
+            *count += 1;
+            if *count == 1 || *count % 200 == 0 {
+                crate::logging::warn(&format!(
+                    "chat update dropped (no active turn): thread={thread_id} total={count}"
+                ));
+            }
             return;
         };
         let kind = update.get("sessionUpdate").and_then(Value::as_str);
@@ -1734,28 +1859,85 @@ impl ChatManager {
                 sender,
             },
         );
-        let decided = tokio::time::timeout(
-            Duration::from_secs(APPROVAL_TIMEOUT_SECONDS as u64),
-            receiver,
-        )
-        .await;
+        // 审批创建即发桌面通知：侧栏锈红小徽标太隐蔽，2026-12-08 教训是用户
+        // 根本没看见审批卡、5 分钟后回合被超时杀掉还以为是 agent 自己停了
+        if let Some(hook) = self.approval_notify.lock().unwrap().clone() {
+            let thread_title = self
+                .get_thread(thread_id)
+                .map(|thread| thread.title)
+                .unwrap_or_default();
+            let approval_title = title.clone();
+            tokio::spawn(async move {
+                hook(&thread_title, &approval_title);
+            });
+        }
+        let approval_timeout = *self.approval_timeout.lock().unwrap();
+        let decided = tokio::time::timeout(approval_timeout, receiver).await;
+        let mut timed_out = false;
         let option_id = match decided {
             Ok(Ok(option_id)) => option_id,
-            _ => None, // 超时按取消处理
+            _ => {
+                timed_out = true;
+                None
+            }
         };
         self.approvals.lock().unwrap().remove(&approval_id);
+        // 超时语义（2026-12-08 事故复盘）：原先回 `cancelled` 直接取消整个回合，
+        // 且 UI 无任何提示——模型已吐出的收尾文字（"先改前端逻辑。"）让人误以为
+        // 它主动停了，实际是 14:45:43 的 Edit 审批 300s 没人批、14:50:43 被掐。
+        // 现改为自动选第一个 reject 类选项：只拒绝该工具调用，回合继续，agent
+        // 收到拒绝后自行汇报或换路。没有 reject 选项的审批才回退 cancelled。
+        let auto_reject = if timed_out {
+            options.as_array().and_then(|list| {
+                list.iter()
+                    .find(|option| {
+                        option
+                            .get("kind")
+                            .and_then(Value::as_str)
+                            .map(|kind| kind.starts_with("reject"))
+                            .unwrap_or(false)
+                    })
+                    .and_then(|option| option.get("optionId").and_then(Value::as_str))
+                    .map(String::from)
+            })
+        } else {
+            None
+        };
+        let effective_option = option_id.clone().or_else(|| auto_reject.clone());
         let _ = self.store.resolve_approval(
             &approval_id,
-            option_id.as_deref(),
-            option_id.is_none(),
+            effective_option.as_deref(),
+            timed_out,
         );
         self.touch_acp(thread_id);
-        let outcome = match option_id {
+        let outcome = match effective_option {
             None => json!({"outcome": {"outcome": "cancelled"}}),
             Some(option_id) => {
                 json!({"outcome": {"outcome": "selected", "optionId": option_id}})
             }
         };
+        crate::logging::info(&format!(
+            "chat approval {approval_id} thread={thread_id} title={title:?} -> {}",
+            if timed_out {
+                match &auto_reject {
+                    Some(id) => format!("timeout auto-reject ({id})"),
+                    None => "timeout cancel".to_string(),
+                }
+            } else {
+                format!("decided ({})", option_id.as_deref().unwrap_or("-"))
+            }
+        ));
+        if timed_out {
+            // 对话流里留一条系统提示，替代原先的静默取消
+            if let Some(turn) = self.active_turn_for(thread_id) {
+                turn.emit(json!({
+                    "type": "system",
+                    "code": "approval_timeout",
+                    "title": title,
+                    "text": format!("审批等待超时，已自动拒绝该工具调用（{title}），回合继续。"),
+                }));
+            }
+        }
         client.reply_permission(request_id, outcome).await;
     }
 
@@ -2384,6 +2566,9 @@ async fn run_acp_turn(
     let client = match manager.ensure_acp_client(&thread, &acp_command).await {
         Ok(client) => client,
         Err(error) => {
+            crate::logging::warn(&format!(
+                "chat acp turn error: thread={thread_id} phase=client_start err={error}"
+            ));
             Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&error.to_string()), elapsed_ms());
             turn.emit_error(&error.to_string());
             turn.finish();
@@ -2475,6 +2660,9 @@ async fn run_acp_turn(
             // 重试一次，并注入本线程已有历史
             if resumed_ref.is_none() || turn.is_cancelled() {
                 // 已流式吐出的内容先落库（异常收束不清内容），缓冲为空再落错误文本
+                crate::logging::warn(&format!(
+                    "chat acp turn error: thread={thread_id} phase=prompt err={error}"
+                ));
                 Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&error.to_string()), elapsed_ms());
                 turn.emit_error(&error.to_string());
                 turn.finish();
@@ -2517,6 +2705,9 @@ async fn run_acp_turn(
             match client.prompt_blocks(&send_blocks).await {
                 Ok(stop_reason) => stop_reason,
                 Err(retry_error) => {
+                    crate::logging::warn(&format!(
+                        "chat acp turn error: thread={thread_id} phase=prompt_retry err={retry_error}"
+                    ));
                     Turn::settle_turn(&turn, &manager.store, &thread_id, Some(&retry_error.to_string()), elapsed_ms());
                     turn.emit_error(&retry_error.to_string());
                     turn.finish();
@@ -2526,6 +2717,11 @@ async fn run_acp_turn(
         }
     };
     // 成功收束与异常路径共用同一冲刷出口
+    crate::logging::info(&format!(
+        "chat acp turn done: thread={thread_id} stop_reason={stop_reason:?} elapsed_ms={} blocks={}",
+        turn_started.elapsed().as_millis(),
+        turn.blocks.lock().unwrap().len(),
+    ));
     turn.flush_persist(&manager.store, &thread_id, true, elapsed_ms());
     if let Some(session_id) = client.session_id() {
         if thread
@@ -2959,6 +3155,7 @@ if "-p" in args:
     sys.stdout.flush()
     sys.exit(0)
 def send(p): sys.stdout.write(json.dumps(p, ensure_ascii=False)+"\n"); sys.stdout.flush()
+STATE={"prompt_rid":None}
 def loop():
     for line in sys.stdin:
         line=line.strip()
@@ -2970,6 +3167,14 @@ def loop():
             text=""
             for b in msg.get("params",{}).get("prompt",[]):
                 if b.get("type")=="text": text+=b.get("text","")
+            if "审批超时" in text:
+                # 发权限请求后挂起，等客户端回写再继续（超时语义用例）
+                STATE["prompt_rid"]=rid
+                send({"jsonrpc":"2.0","method":"session/request_permission","id":901,
+                      "params":{"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},
+                                          {"optionId":"reject","name":"Reject","kind":"reject_once"}],
+                                "toolCall":{"title":"危险操作","kind":"edit"}}})
+                continue
             if "审批" in text:
                 send({"jsonrpc":"2.0","method":"session/request_permission","id":900,
                       "params":{"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"}],
@@ -2980,6 +3185,11 @@ def loop():
             send({"jsonrpc":"2.0","id":rid,"result":{"stopReason":"end_turn"}})
         elif m=="ping": send({"jsonrpc":"2.0","id":rid,"result":{}})
         elif m=="session/request_permission": send({"jsonrpc":"2.0","id":rid,"result":{"outcome":{"outcome":"cancelled"}}})
+        elif rid==901 and msg.get("result") is not None:
+            # 权限回写：把 outcome 回显到流里再收束原 prompt（供断言回写语义）
+            oc=(msg.get("result") or {}).get("outcome") or {}
+            send({"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"审批结果 %s %s" % (oc.get("outcome","?"), oc.get("optionId","?"))}}}})
+            send({"jsonrpc":"2.0","id":STATE.get("prompt_rid"),"result":{"stopReason":"end_turn"}})
 t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
 "#,
         )
@@ -3114,6 +3324,81 @@ t=threading.Thread(target=loop,daemon=True); t.start(); t.join()
         assert!(events.iter().any(|e| e["type"] == "done"), "turn should have done event");
         // 审批决议已发出：turn 完成 + done 事件即验证审批往返成功
         // （store 的 resolve_approval 是异步更新，不在此断言）
+    }
+
+    /// 审批超时不再杀回合（2026-12-08 复盘修复）：超时自动回 reject_once，
+    /// stub 收到回写后继续收束回合；对话流有系统提示；通知钩子被调用；
+    /// 审批行落库为 timeout 且记录自动拒绝的 optionId。
+    #[tokio::test]
+    async fn approval_timeout_auto_rejects_tool_and_turn_continues() {
+        let _guard = E2E_MUTEX.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let manager = make_manager(home.path(), data.path());
+        write_fake_agent(home.path());
+        manager.set_approval_timeout_for_test(1);
+        let notified: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = notified.clone();
+        manager.set_approval_notify_hook(Arc::new(move |thread_title, approval_title| {
+            sink.lock()
+                .unwrap()
+                .push((thread_title.to_string(), approval_title.to_string()));
+        }));
+
+        let thread = create_kimi_thread(&manager, home.path());
+        let task_id = manager
+            .start_turn(&thread.id, "审批超时测试：无人应答", &[])
+            .unwrap();
+        let turn = wait_turn(&manager, &task_id, 30).await;
+        let (events, _) = turn.snapshot_from(0);
+        assert!(
+            events.iter().any(|e| e["type"] == "done"),
+            "审批超时绝不能杀掉整个回合"
+        );
+        // stub 收到的是 selected+reject_once，而不是 cancelled
+        let streamed: String = events
+            .iter()
+            .filter(|event| event["type"] == "text")
+            .filter_map(|event| event["text"].as_str())
+            .collect();
+        assert!(
+            streamed.contains("审批结果 selected reject"),
+            "stub 应收到 reject_once 回写，实际: {streamed}"
+        );
+        // 对话流有系统提示（回执可见，替代原先的静默取消）
+        assert!(
+            events
+                .iter()
+                .any(|event| event["type"] == "system" && event["code"] == "approval_timeout"),
+            "应有审批超时系统提示"
+        );
+        // 通知钩子被调用（桌面通知的数据源）
+        let notified_rows = notified.lock().unwrap();
+        assert!(
+            notified_rows.iter().any(|(thread_title, approval_title)| {
+                approval_title.contains("危险操作") && !thread_title.is_empty()
+            }),
+            "审批创建应触发通知钩子，实际: {notified_rows:?}"
+        );
+        drop(notified_rows);
+        // 审批行落库：status=timeout 且 option_id 记录了自动拒绝选项
+        let approvals = manager.store.list_thread_approvals(&thread.id, 10).unwrap();
+        let timed_out = approvals
+            .iter()
+            .find(|row| row["status"] == "timeout")
+            .expect("超时审批应落库");
+        assert_eq!(timed_out["option_id"], "reject");
+        // 系统提示持久化进消息 blocks（重开线程仍可见）
+        let messages = manager.store.thread_messages(&thread.id, 100).unwrap();
+        assert!(
+            messages.iter().any(|message| message
+                .blocks
+                .iter()
+                .any(|block| block.get("code").and_then(Value::as_str) == Some("approval_timeout"))),
+            "系统提示应持久化进 blocks_json"
+        );
+        // 线程不再有待审批（已按超时决议）
+        assert!(manager.pending_approvals(&thread.id).is_empty());
     }
 
     #[tokio::test]

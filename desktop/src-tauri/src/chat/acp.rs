@@ -62,6 +62,10 @@ struct Inner {
     cwd: String,
     /// 会话活动计数：每收到 session/update / 审批请求 +1（prompt 看门狗的「进展」信号）
     update_tick: AtomicU64,
+    /// 内容活动计数：只有 session/update +1（审批/心跳等控制活动不算）。
+    /// 停滞巡检用——agent 把更新攒着不发的窗口（2026-12-08 codebuddy 断流 7 分钟）
+    /// 在 update_tick 里被审批请求掩盖，这里才是真实的内容进展。
+    content_tick: AtomicU64,
     /// bind_client 绑定线程后设置的 thread_id（读循环同步回调使用）
     on_update_label: Mutex<String>,
 }
@@ -121,6 +125,7 @@ impl AcpClient {
             on_update: Mutex::new(None),
             on_update_label: Mutex::new(String::new()),
             update_tick: AtomicU64::new(0),
+            content_tick: AtomicU64::new(0),
             permission_reply: reply_tx,
             cwd: cwd.to_string(),
         }));
@@ -484,6 +489,11 @@ impl AcpClient {
         self.0.session_id.lock().unwrap().clone()
     }
 
+    /// 内容活动计数（只含 session/update）：manager 停滞巡检读取
+    pub fn content_tick(&self) -> u64 {
+        self.0.content_tick.load(Ordering::SeqCst)
+    }
+
     pub fn cwd(&self) -> &str {
         &self.0.cwd
     }
@@ -538,6 +548,13 @@ impl AcpClient {
                         ));
                     }
                     // 真挂起：IDLE 内无任何活动 → 取消回合并报错（内容有 checkpoint 不丢）
+                    crate::logging::warn(&format!(
+                        "chat prompt watchdog cancel: session={session_id} \
+                         idle={}s total={}s content_tick={}",
+                        IDLE_LIMIT.as_secs(),
+                        started.elapsed().as_secs(),
+                        self.content_tick()
+                    ));
                     self.0.pending.lock().unwrap().remove(&request_id);
                     self.cancel().await;
                     return Err(AcpError(
@@ -735,6 +752,7 @@ fn dispatch(inner: &Arc<Inner>, message: Value) {
         // 读线程内联调用 on_update 的行为），否则竞态丢失流式事件。
         Some("session/update") | Some("session/development/update") => {
             inner.update_tick.fetch_add(1, Ordering::SeqCst);
+            inner.content_tick.fetch_add(1, Ordering::SeqCst);
             if let Some(update) = message
                 .get("params")
                 .and_then(|params| params.get("update"))
