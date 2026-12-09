@@ -1522,10 +1522,19 @@ impl ChatManager {
             let resolved = resolve_executable("kimi", &[]);
             eprintln!("[dbg ensure] resolve_executable(kimi) = {:?}", resolved.as_deref().map(|p| &p[..p.len().min(60)]));
         }
-        if resolve_executable(&resolved_command[0], &[]).is_none() {
-            if let Some(backend) = backends.get(thread.source.as_str()) {
-                if let Some(resolved) = backend.resolve_executable() {
+        if !Path::new(&resolved_command[0]).is_absolute() {
+            // Windows 的 CreateProcess 对裸名只补 .exe：.cmd/.bat 形态必须先换成
+            // 探测到的绝对路径（构建器产物已是绝对路径时整个块跳过）
+            if cfg!(windows) {
+                if let Some(resolved) = resolve_executable(&resolved_command[0], &[]) {
                     resolved_command[0] = resolved;
+                }
+            }
+            if resolve_executable(&resolved_command[0], &[]).is_none() {
+                if let Some(backend) = backends.get(thread.source.as_str()) {
+                    if let Some(resolved) = backend.resolve_executable() {
+                        resolved_command[0] = resolved;
+                    }
                 }
             }
         }
@@ -1965,8 +1974,11 @@ impl ChatManager {
                       当前进行到哪、下一步建议。只输出简报本身，不要寒暄。";
         let mut argv = backend.build_argv(None);
         argv.push(prompt.to_string());
-        if resolve_executable(&backend.executable, &[]).is_none() && !argv.is_empty() {
-            // PATH 里没有该 CLI（托盘场景）：用候选目录探测到的绝对路径启动
+        if !argv.is_empty()
+            && (cfg!(windows) || resolve_executable(&backend.executable, &[]).is_none())
+        {
+            // PATH 里没有该 CLI（托盘场景）：用候选目录探测到的绝对路径启动。
+            // Windows 一律用绝对路径：CreateProcess 对裸名只补 .exe，.cmd 形态会漏。
             argv[0] = executable;
         }
         let mut spawn = tokio::process::Command::new(&argv[0]);
@@ -1975,7 +1987,7 @@ impl ChatManager {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
-            .env("PATH", crate::chat::parsers::user_path_dirs().join(":"));
+            .env("PATH", crate::chat::parsers::user_path_env());
         let workdir = expand_user(&session.workdir);
         if workdir.is_dir() {
             spawn.current_dir(&workdir);
@@ -2801,8 +2813,11 @@ async fn run_oneshot_turn(
     if backend.prompt_via == PromptVia::Argv {
         argv.push(prompt.clone());
     }
-    if resolve_executable(&backend.executable, &[]).is_none() && !argv.is_empty() {
-        // PATH 里没有该 CLI（托盘场景）：用候选目录探测到的绝对路径启动
+    if !argv.is_empty()
+        && (cfg!(windows) || resolve_executable(&backend.executable, &[]).is_none())
+    {
+        // PATH 里没有该 CLI（托盘场景）：用候选目录探测到的绝对路径启动。
+        // Windows 一律用绝对路径：CreateProcess 对裸名只补 .exe，.cmd 形态会漏。
         argv[0] = executable.clone();
     }
     let mut spawn = tokio::process::Command::new(&argv[0]);
@@ -2816,7 +2831,7 @@ async fn run_oneshot_turn(
         })
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .env("PATH", crate::chat::parsers::user_path_dirs().join(":"));
+        .env("PATH", crate::chat::parsers::user_path_env());
     #[cfg(unix)]
     spawn.process_group(0); // 独立进程组便于整组终止（tokio Command 自带方法）
     let mut child = match spawn.spawn() {
@@ -3071,9 +3086,9 @@ fn expand_user(path: &str) -> PathBuf {
 /// npm 全局包启动器依赖 node 在 PATH——托盘进程的裸系统 PATH 跑不了它们。
 fn acp_env(source: &str) -> HashMap<String, String> {
     let mut env: HashMap<String, String> = std::env::vars().collect();
-    let dirs = crate::chat::parsers::user_path_dirs();
-    if !dirs.is_empty() {
-        env.insert("PATH".to_string(), dirs.join(":"));
+    let user_path = crate::chat::parsers::user_path_env();
+    if !user_path.is_empty() {
+        env.insert("PATH".to_string(), user_path);
     }
     let backends = chat_backends();
     if let Some(backend) = backends.get(source) {

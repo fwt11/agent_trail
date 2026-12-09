@@ -105,7 +105,14 @@ fn shellexpand_part(part: &str) -> String {
     let mut result = part.to_string();
     if let Some(home) = dirs::home_dir() {
         if let Some(rest) = result.strip_prefix("~/") {
-            result = format!("{}/{}", home.to_string_lossy(), rest);
+            // 展开后用平台分隔符，避免 Windows 上产生混合斜杠路径
+            let rest = rest.replace('/', &std::path::MAIN_SEPARATOR.to_string());
+            result = format!(
+                "{}{}{}",
+                home.to_string_lossy(),
+                std::path::MAIN_SEPARATOR,
+                rest
+            );
         } else if result == "~" {
             result = home.to_string_lossy().into_owned();
         }
@@ -190,25 +197,48 @@ pub fn user_path_dirs() -> Vec<String> {
     dirs
 }
 
-/// resolve_executable：进程 PATH → 登录 shell 求值 PATH → 配置声明 → 固定目录
+/// user_path_dirs 拼回 PATH 环境变量值（分隔符按平台：Windows `;`，其余 `:`）。
+pub fn user_path_env() -> String {
+    let separator = if cfg!(windows) { ";" } else { ":" };
+    user_path_dirs().join(separator)
+}
+
+/// resolve_executable：进程 PATH → 登录 shell 求值 PATH → 配置声明 → 固定目录。
+/// 目录支持 `~/` 前缀（extra_dirs 声明安装位置的形态）。
 pub fn resolve_executable(name: &str, extra_dirs: &[String]) -> Option<String> {
     let mut search_dirs = user_path_dirs();
     search_dirs.extend(extra_dirs.iter().cloned());
     for directory in search_dirs {
-        let candidate = Path::new(&directory).join(name);
-        if candidate.is_file() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if std::fs::metadata(&candidate)
-                    .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-                    .unwrap_or(false)
-                {
+        let directory = shellexpand_part(&directory);
+        #[cfg(windows)]
+        {
+            // Windows 只认可被 CreateProcess 执行的形态。npm 全局 CLI 生成三个
+            // shim（无扩展名 sh 脚本/.cmd/.ps1），无扩展名形态是 sh 脚本
+            // （ERROR_BAD_EXE_FORMAT），必须跳过；.exe 优先于 .cmd/.bat。
+            for suffix in ["exe", "cmd", "bat"] {
+                let candidate = Path::new(&directory).join(format!("{name}.{suffix}"));
+                if candidate.is_file() {
                     return Some(candidate.to_string_lossy().into_owned());
                 }
             }
-            #[cfg(not(unix))]
-            return Some(candidate.to_string_lossy().into_owned());
+        }
+        #[cfg(not(windows))]
+        {
+            let candidate = Path::new(&directory).join(name);
+            if candidate.is_file() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if std::fs::metadata(&candidate)
+                        .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+                        .unwrap_or(false)
+                    {
+                        return Some(candidate.to_string_lossy().into_owned());
+                    }
+                }
+                #[cfg(not(unix))]
+                return Some(candidate.to_string_lossy().into_owned());
+            }
         }
     }
     None
@@ -249,8 +279,21 @@ impl ChatBackend {
     }
 
     pub fn resolve_acp_command(&self) -> Option<Vec<String>> {
-        (self.acp_command_builder)()
-            .or_else(|| self.acp_command.map(|parts| parts.iter().map(|part| part.to_string()).collect()))
+        let mut command = (self.acp_command_builder)()
+            .or_else(|| self.acp_command.map(|parts| parts.iter().map(|part| part.to_string()).collect()))?;
+        // Windows 的 CreateProcess 对裸名只补 .exe：.cmd/.bat 形态必须换成
+        // 探测到的绝对路径才能 spawn（顺手消除托盘裸 PATH 的不确定性）。
+        if cfg!(windows) && !command.is_empty() && !Path::new(&command[0]).is_absolute() {
+            let extra: Vec<String> = self
+                .extra_dirs
+                .iter()
+                .map(|dir| dir.to_string())
+                .collect();
+            if let Some(resolved) = resolve_executable(&command[0], &extra) {
+                command[0] = resolved;
+            }
+        }
+        Some(command)
     }
 
     pub fn create_parser(&self) -> Box<dyn LineParser> {
@@ -636,6 +679,10 @@ fn zcode_bin_env() -> Option<HashMap<String, String>> {
     candidates.push(PathBuf::from("/usr/lib/zcode/glm/zcode.cjs"));
     candidates.push(home.join("Applications/ZCode/resources/glm/zcode.cjs"));
     candidates.push(home.join(".local/share/ZCode/resources/glm/zcode.cjs"));
+    // Windows 桌面版安装位：%LOCALAPPDATA%\Programs\ZCode
+    if let Some(local) = dirs::data_local_dir() {
+        candidates.push(local.join("Programs/ZCode/resources/glm/zcode.cjs"));
+    }
     for candidate in candidates {
         if candidate.is_file() {
             return Some(HashMap::from([(
@@ -651,7 +698,13 @@ fn zcode_bin_env() -> Option<HashMap<String, String>> {
 fn zcode_acp_command() -> Option<Vec<String>> {
     let _env = zcode_bin_env()?;
     let node = resolve_executable("node", &[])?;
-    let npx_path = Path::new(&node).parent()?.join("npx");
+    let parent = Path::new(&node).parent()?;
+    // npx 与 node 同目录：Windows 的 npm shim 可执行形态是 npx.cmd
+    let npx_path = if cfg!(windows) {
+        parent.join("npx.cmd")
+    } else {
+        parent.join("npx")
+    };
     if !npx_path.is_file() {
         return None;
     }
@@ -716,7 +769,7 @@ pub fn chat_backends() -> HashMap<&'static str, ChatBackend> {
             "opencode",
             backend!(
                 "opencode", "opencode", PromptVia::Argv, opencode_argv, stateless_opencode,
-                &[".local/share/opencode/bin", "/opt/OpenCode/resources", "/usr/local/bin"],
+                &["~/.local/share/opencode/bin", "/opt/OpenCode/resources", "/usr/local/bin"],
                 no_env_extra, Some(&["opencode", "acp"]), no_builder
             ),
         ),
@@ -724,7 +777,7 @@ pub fn chat_backends() -> HashMap<&'static str, ChatBackend> {
             "kimi-code",
             backend!(
                 "kimi-code", "kimi", PromptVia::Argv, kimi_argv, stateless_kimi,
-                &[".kimi-code/bin"], no_env_extra, Some(&["kimi", "acp"]), no_builder
+                &["~/.kimi-code/bin"], no_env_extra, Some(&["kimi", "acp"]), no_builder
             ),
         ),
         (
@@ -765,4 +818,69 @@ fn stateless_zcode() -> Box<dyn LineParser> {
 
 fn no_builder() -> Option<Vec<String>> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// extra_dirs 支持 `~/` 前缀（kimi/opencode 安装目录声明形态），
+    /// 否则按进程 CWD 相对解析永远探不到。
+    #[test]
+    fn resolve_executable_expands_home_in_extra_dirs() {
+        let home = dirs::home_dir().expect("home dir");
+        let probe_dir = home.join(".session-trail-resolve-probe");
+        std::fs::create_dir_all(&probe_dir).unwrap();
+        let name = "st-probe-cli";
+        let file_name = if cfg!(windows) {
+            "st-probe-cli.cmd"
+        } else {
+            name
+        };
+        let script = probe_dir.join(file_name);
+        std::fs::write(
+            &script,
+            if cfg!(windows) { "@echo off\r\n" } else { "#!/bin/sh\n" },
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let extra = vec!["~/.session-trail-resolve-probe".to_string()];
+        let resolved = resolve_executable(name, &extra);
+        let _ = std::fs::remove_dir_all(&probe_dir);
+        assert_eq!(
+            resolved.as_deref(),
+            Some(script.to_string_lossy().as_ref()),
+            "extra_dirs 的 ~ 前缀必须展开到 home"
+        );
+    }
+
+    /// Windows：npm 全局 CLI 的无扩展名 shim 是 sh 脚本（CreateProcess 跑不了），
+    /// 只认 .exe/.cmd/.bat，且 .exe 优先于 .cmd。
+    #[cfg(windows)]
+    #[test]
+    fn resolve_executable_requires_spawnable_extension_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let extra = vec![dir.path().to_string_lossy().into_owned()];
+
+        // 无扩展名 + .cmd 共存：命中 .cmd，绝不返回 sh shim
+        std::fs::write(dir.path().join("st-shim"), "#!/bin/sh\n").unwrap();
+        std::fs::write(dir.path().join("st-shim.cmd"), "@echo off\r\n").unwrap();
+        let resolved = resolve_executable("st-shim", &extra).unwrap();
+        assert!(resolved.ends_with("st-shim.cmd"), "{resolved:?}");
+
+        // 出现 .exe 后优先于 .cmd
+        std::fs::write(dir.path().join("st-shim.exe"), "").unwrap();
+        let resolved = resolve_executable("st-shim", &extra).unwrap();
+        assert!(resolved.ends_with("st-shim.exe"), "{resolved:?}");
+
+        // 只有 sh shim：视为不存在（宁可置灰，不给一个必然 spawn 失败的绿药丸）
+        let dir2 = tempfile::tempdir().unwrap();
+        std::fs::write(dir2.path().join("st-shim2"), "#!/bin/sh\n").unwrap();
+        let extra2 = vec![dir2.path().to_string_lossy().into_owned()];
+        assert!(resolve_executable("st-shim2", &extra2).is_none());
+    }
 }
